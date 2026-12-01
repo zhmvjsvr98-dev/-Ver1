@@ -3,16 +3,22 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>TrainTrackerJP デモ</title>
+    <title>TrainTrackerJP</title>
     <meta
       name="description"
-      content="日本全国の鉄道情報を閲覧できるオープンソースWebアプリ TrainTrackerJP の静的デモ"
+      content="日本全国の鉄道情報を閲覧・管理できるオープンソースWebアプリ TrainTrackerJP"
     />
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="icon.svg" />
+    <meta name="theme-color" content="#1d4ed8" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="TrainTracker" />
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
     <header class="top">
-      <a class="brand" href="#/">🚆 TrainTrackerJP <span class="badge">DEMO</span></a>
+      <a class="brand" href="#/">🚆 TrainTrackerJP </a>
       <form id="search" class="search" role="search">
         <input id="q" type="search" placeholder="駅・路線・列車・編成を検索" aria-label="検索" />
       </form>
@@ -20,10 +26,13 @@
     </header>
     <nav id="nav" class="nav" aria-label="メインメニュー"></nav>
     <main id="app" class="main" tabindex="-1">読み込み中…</main>
+    <nav id="tabs" class="tabs" aria-label="タブ"></nav>
     <footer class="foot">
-      サンプルデータによる静的デモです。遅延情報は取得せず、各社公式サイトへのリンクを掲載します。管理画面・DB
-      連携は本体アプリ(Next.js)で提供します。
+      遅延情報は取得せず、各社公式サイトへのリンクを掲載します。収録データはサンプルです。正確なダイヤ等は各社公式サイトでご確認ください。
     </footer>
+    <script src="vendor/xlsx.full.min.js"></script>
+    <script src="data-tools.js"></script>
+    <script src="admin.js"></script>
     <script src="app.js"></script>
   </body>
 </html>
