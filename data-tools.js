@@ -388,17 +388,44 @@
     timetables: '時刻表',
     links: 'リンク',
     announcements: 'お知らせ',
+    equipment: '設備',
+    seats: '席番表',
   };
-  const EQ = [
-    ['wifi', 'Wi-Fi'],
-    ['powerOutlet', 'コンセント'],
-    ['greenCar', 'グリーン車'],
-    ['reservedSeat', '指定席'],
-    ['freeSeat', '自由席'],
-    ['wheelchair', '車椅子'],
-    ['aed', 'AED'],
-    ['multiRoom', '多目的室'],
+  const DEFAULT_EQ = [
+    { key: 'wifi', icon: '📶', label: 'Wi-Fi' },
+    { key: 'powerOutlet', icon: '🔌', label: 'コンセント' },
+    { key: 'greenCar', icon: '🟩', label: 'グリーン車' },
+    { key: 'reservedSeat', icon: '🎫', label: '指定席' },
+    { key: 'freeSeat', icon: '💺', label: '自由席' },
+    { key: 'wheelchair', icon: '♿', label: '車椅子対応' },
+    { key: 'aed', icon: '❤️', label: 'AED' },
+    { key: 'multiRoom', icon: '🚪', label: '多目的室' },
   ];
+  const eqList = (D) => (D && D.equipment && D.equipment.length ? D.equipment : DEFAULT_EQ);
+  const eqPairs = (D) => eqList(D).map((e) => [e.key, e.label]);
+
+  /* 席番表: 「号車,区分,列数,配列」。配列は座席記号と通路 (例 ABC|DE) */
+  function parseSeats(text) {
+    const out = [];
+    for (const [i, row] of String(text || '')
+      .split('\n')
+      .map((x) => x.trim())
+      .filter(Boolean)
+      .entries()) {
+      const [car, kind, rows, layout] = row.split(/[,、\t]/).map((x) => x.trim());
+      const n = Number(rows);
+      if (!car || !Number.isInteger(n) || n < 1 || n > 60)
+        return {
+          error: `席番表 ${i + 1}行目: 「号車,区分,列数(1-60),配列」の形式で入力してください`,
+        };
+      if (!/^[A-Za-z0-9]+(\|[A-Za-z0-9]+)*$/.test(layout || ''))
+        return { error: `席番表 ${i + 1}行目: 配列は ABC|DE のように入力してください` };
+      out.push({ car, kind: kind || '普通車', rows: n, layout: layout.toUpperCase() });
+    }
+    return { seats: out };
+  }
+  const formatSeats = (seats) =>
+    (seats || []).map((s) => [s.car, s.kind, s.rows, s.layout].join(',')).join('\n');
   const DAYS = { 平日: 0, 土休日: 1, 毎日: 2, 土日祝: 1, 休日: 1 };
 
   function rows(XLSX, wb, name) {
@@ -491,6 +518,17 @@
       rep.add('編成');
     });
 
+    rows(XLSX, wb, SHEETS.equipment)?.forEach((r, i) => {
+      if (!r['設備名']) return warn(`設備 ${i + 2}行目: 設備名が空です`);
+      D.equipment = [...eqList(D)];
+      let e = D.equipment.find((x) => x.label === r['設備名']);
+      if (!e)
+        D.equipment.push((e = { key: mkId('eq', r['設備名']), icon: '', label: r['設備名'] }));
+      if (r['アイコン']) e.icon = r['アイコン'];
+      rep.add('設備');
+    });
+    const EQ = eqPairs(D);
+
     const tr = rows(XLSX, wb, SHEETS.trains);
     tr?.forEach((r, i) => {
       if (!r['列車番号']) return warn(`列車 ${i + 2}行目: 列車番号が空です`);
@@ -523,6 +561,23 @@
         t.equipment = Object.fromEntries(EQ.map(([k, h]) => [k, truthy(r[h])]));
       rep.add('列車');
     });
+
+    const seatRows = rows(XLSX, wb, SHEETS.seats);
+    if (seatRows) {
+      const g = new Map();
+      seatRows.forEach((r, i) => {
+        const t = D.trains.find((x) => x.number === String(r['列車番号']));
+        if (!t) return warn(`席番表 ${i + 2}行目: 列車「${r['列車番号']}」が見つかりません`);
+        const p = parseSeats([r['号車'], r['区分'], r['列数'], r['配列']].join(','));
+        if (p.error) return warn(`席番表 ${i + 2}行目: 号車・列数・配列を確認してください`);
+        if (!g.has(t)) g.set(t, []);
+        g.get(t).push(...p.seats);
+      });
+      g.forEach((seats, t) => {
+        t.seats = seats;
+        rep.add('席番表');
+      });
+    }
 
     const stops = rows(XLSX, wb, SHEETS.stops);
     if (stops) {
@@ -610,6 +665,7 @@
     const wb = XLSX.utils.book_new();
     const add = (name, header, data) =>
       XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([header, ...data]), name);
+    const EQ = eqPairs(D);
     const st = (id) => D.stations.find((s) => s.id === id)?.name || '';
     const co = (id) => D.companies.find((c) => c.id === id)?.name || '';
     const ln = (id) => D.lines.find((l) => l.id === id)?.name || '';
@@ -671,6 +727,18 @@
         t.vehicleModel || '',
         ...EQ.map(([k]) => (t.equipment && t.equipment[k] ? '○' : '')),
       ]),
+    );
+    add(
+      SHEETS.equipment,
+      ['設備名', 'アイコン'],
+      eqList(D).map((e) => [e.label, e.icon]),
+    );
+    add(
+      SHEETS.seats,
+      ['列車番号', '号車', '区分', '列数', '配列'],
+      D.trains.flatMap((t) =>
+        (t.seats || []).map((s) => [t.number, s.car, s.kind, s.rows, s.layout]),
+      ),
     );
     add(
       SHEETS.stops,
@@ -748,6 +816,16 @@
       SHEETS.formations,
       ['編成番号', '形式', '製造年', '所属区所', '両数'],
       [['S1', 'S1000系', 2020, 'サンプル車両基地', 8]],
+    );
+    const EQ = eqPairs(null);
+    add(SHEETS.equipment, ['設備名', 'アイコン'], [['ベビーカースペース', '👶']]);
+    add(
+      SHEETS.seats,
+      ['列車番号', '号車', '区分', '列数', '配列'],
+      [
+        ['101', 1, '自由席', 17, 'ABC|DE'],
+        ['101', 8, 'グリーン車', 10, 'AB|CD'],
+      ],
     );
     add(
       SHEETS.trains,
@@ -983,6 +1061,10 @@
     generateTimetable,
     generateTrain,
     SHEETS,
+    DEFAULT_EQ,
+    eqList,
+    parseSeats,
+    formatSeats,
     importWorkbook,
     exportWorkbook,
     templateWorkbook,

@@ -1,10 +1,11 @@
-const CACHE = 'ttjp-v2';
+const CACHE = 'ttjp-v3';
 const ASSETS = [
   './',
   'index.html',
   'style.css',
   'app.js',
   'data-tools.js',
+  'auth.js',
   'admin.js',
   'vendor/xlsx.full.min.js',
   'data.json',

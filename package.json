@@ -9,6 +9,7 @@
     "vercel-build": "prisma generate && prisma migrate deploy && next build",
     "start": "next start",
     "build:data": "node scripts/build-data.mjs",
+    "admin:auth": "node scripts/set-admin.mjs",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
     "format": "prettier --write .",

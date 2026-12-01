@@ -10,6 +10,7 @@ const Admin = (() => {
     ['trains', '列車'],
     ['timetable', '時刻表'],
     ['formations', '編成'],
+    ['equipment', '設備'],
     ['types', '種別'],
     ['links', 'リンク'],
     ['announcements', 'お知らせ'],
@@ -17,16 +18,7 @@ const Admin = (() => {
   const nameOf = (list, id, key = 'name') => (list.find((x) => x.id === id) || {})[key] || '';
   const sw = (c) =>
     `<span style="display:inline-block;width:14px;height:14px;border-radius:4px;vertical-align:middle;background:${esc(c)}"></span> ${esc(c)}`;
-  const EQ = [
-    ['wifi', 'Wi-Fi'],
-    ['powerOutlet', 'コンセント'],
-    ['greenCar', 'グリーン車'],
-    ['reservedSeat', '指定席'],
-    ['freeSeat', '自由席'],
-    ['wheelchair', '車椅子対応'],
-    ['aed', 'AED'],
-    ['multiRoom', '多目的室'],
-  ];
+  const EQ = () => TT.eqList(D).map((e) => [e.key, e.label]);
   const dup = (list, key, v, self) => list.some((x) => x !== self && x[key] === v);
 
   /* ---- リソース定義 ---- */
@@ -160,6 +152,32 @@ const Admin = (() => {
         D.stations = D.stations.filter((x) => x !== s);
       },
     },
+    equipment: {
+      label: '設備',
+      list: () => (D.equipment = D.equipment ? D.equipment : TT.eqList(D).map((e) => ({ ...e }))),
+      title: (e) => e.label,
+      cols: [
+        ['アイコン', (e) => esc(e.icon)],
+        ['設備名', (e) => esc(e.label)],
+        ['付いている列車', (e) => D.trains.filter((t) => t.equipment && t.equipment[e.key]).length],
+      ],
+      fields: [
+        { k: 'label', l: '設備名 (例: ベビーカースペース)', req: 1 },
+        { k: 'icon', l: 'アイコン (絵文字 1 文字)', ph: '👶' },
+      ],
+      load: (e) => ({ label: e.label, icon: e.icon || '' }),
+      save(v, e) {
+        const list = R.equipment.list();
+        if (dup(list, 'label', v.label, e)) return '同じ名前の設備があります';
+        const item = e || { key: TT.mkId('eq', v.label + Date.now()) };
+        Object.assign(item, { label: v.label, icon: v.icon || '▫️' });
+        if (!e) list.push(item);
+      },
+      remove(e) {
+        D.equipment = R.equipment.list().filter((x) => x !== e);
+        D.trains.forEach((t) => t.equipment && delete t.equipment[e.key]);
+      },
+    },
     trains: {
       label: '列車',
       list: () => D.trains,
@@ -187,7 +205,14 @@ const Admin = (() => {
         { k: 'operation', l: '運用番号' },
         { k: 'depot', l: '所属' },
         { k: 'vehicleModel', l: '車両形式' },
-        ...EQ.map(([k, l]) => ({ k: `eq_${k}`, l, t: 'bool' })),
+        ...EQ().map(([k, l]) => ({ k: `eq_${k}`, l, t: 'bool' })),
+        {
+          k: 'seats',
+          l: '席番表 (1行ごとに「号車,区分,列数,配列」例: 1,自由席,17,ABC|DE。通路は | )',
+          t: 'textarea',
+          rows: 4,
+          ph: '1,自由席,17,ABC|DE\n10,グリーン車,12,AB|CD',
+        },
         {
           k: 'stops',
           l: '停車駅 (1行ごとに「駅名,到着,発車,のりば」)',
@@ -207,7 +232,8 @@ const Admin = (() => {
         operation: t.operation || '',
         depot: t.depot || '',
         vehicleModel: t.vehicleModel || '',
-        ...Object.fromEntries(EQ.map(([k]) => [`eq_${k}`, !!(t.equipment && t.equipment[k])])),
+        ...Object.fromEntries(EQ().map(([k]) => [`eq_${k}`, !!(t.equipment && t.equipment[k])])),
+        seats: TT.formatSeats(t.seats),
         stops: t.stops
           .map((s) =>
             [
@@ -238,6 +264,8 @@ const Admin = (() => {
             platform: plat || null,
           });
         }
+        const sp = TT.parseSeats(v.seats);
+        if (sp.error) return sp.error;
         const item = t || { id: TT.mkId('tr', v.number + Date.now()) };
         Object.assign(item, {
           number: v.number,
@@ -249,7 +277,8 @@ const Admin = (() => {
           operation: v.operation || null,
           depot: v.depot || null,
           vehicleModel: v.vehicleModel || null,
-          equipment: Object.fromEntries(EQ.map(([k]) => [k, !!v[`eq_${k}`]])),
+          equipment: Object.fromEntries(EQ().map(([k]) => [k, !!v[`eq_${k}`]])),
+          seats: sp.seats,
           stops,
         });
         if (!t) D.trains.push(item);

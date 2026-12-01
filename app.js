@@ -15,16 +15,7 @@ const NAV = [
   ['#/links', '運行情報リンク'],
   ['#/admin', '管理'],
 ];
-const EQUIPMENT = [
-  ['wifi', '📶', 'Wi-Fi'],
-  ['powerOutlet', '🔌', 'コンセント'],
-  ['greenCar', '🟩', 'グリーン車'],
-  ['reservedSeat', '🎫', '指定席'],
-  ['freeSeat', '💺', '自由席'],
-  ['wheelchair', '♿', '車椅子対応'],
-  ['aed', '❤️', 'AED'],
-  ['multiRoom', '🚪', '多目的室'],
-];
+const eqDefs = () => TT.eqList(D).map((e) => [e.key, e.icon, e.label]);
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) =>
@@ -164,10 +155,23 @@ function homeLists() {
   );
 }
 
+const HOME_TILES = [
+  ['#/positions', '🚆', '走行位置', '路線上の列車をリアルタイム風に表示', '#1d4ed8', '#38bdf8', 1],
+  ['#/route', '🔀', '乗換案内', '時刻つきで最短ルートを検索', '#0f766e', '#2dd4bf', 1],
+  ['#/board', '🕒', '駅発車標', '会社ごとの電光掲示板', '#b45309', '#fbbf24'],
+  ['#/timetable', '📅', '駅時刻表', '時間別の発車一覧', '#6d28d9', '#a78bfa'],
+  ['#/lines', '🗺️', '路線一覧', '対応路線と駅', '#be123c', '#fb7185'],
+  ['#/formations', '🚃', '編成情報', '形式・製造年・所属', '#334155', '#94a3b8'],
+  ['#/equipment', '🔌', '設備情報', 'Wi-Fi・コンセントほか', '#047857', '#34d399'],
+  ['#/operations', '🔁', '運用表', '列車の運用をタイムラインで', '#9a3412', '#fb923c'],
+  ['#/links', '🔗', '運行情報リンク', '各社公式サイトへ', '#0e7490', '#22d3ee'],
+];
+
 function home() {
-  const tiles = NAV.slice(1)
-    .map(([h, l]) => `<a class="tile" href="${h}"><b>${l.slice(0, 1)}</b>${l}</a>`)
-    .join('');
+  const tiles = HOME_TILES.map(
+    ([h, ic, t, d, c1, c2, big]) =>
+      `<a class="tile${big ? ' big' : ''}" href="${h}" style="--c1:${c1};--c2:${c2}"><span class="ti-ico">${ic}</span><span class="ti-txt"><b>${t}</b><small>${d}</small></span><span class="ti-go" aria-hidden="true">›</span></a>`,
+  ).join('');
   const ann = D.announcements
     .map(
       (a) =>
@@ -179,39 +183,60 @@ function home() {
     <div class="grid">${tiles}</div>${homeLists()}<h2>お知らせ</h2>${ann}`;
 }
 
+let posFilter = 'all';
+let curCtx = null;
+const dirNames = (line) => (line.isLoop ? ['外回り', '内回り'] : ['下り', '上り']);
+
 function positionsView(lineId) {
   const line = by.line[lineId] || D.lines[0];
   const sts = line.stations;
   const n = sts.length;
   const segs = line.isLoop ? n : n - 1;
   const idx = Object.fromEntries(sts.map((s, i) => [s.stationId, i]));
+  const [dn, up] = dirNames(line);
+  const co = by.company[line.companyId];
   const sel = `<select class="field" id="linesel" aria-label="路線">${options(
     D.lines.map((l) => [l.id, l.name]),
     line.id,
   )}</select>`;
   let rows = '';
   for (let i = 0; i < n; i++) {
-    rows += `<div class="st"><div></div><div class="name">${esc(by.station[sts[i].stationId].name)}</div><div></div></div>`;
+    const name = by.station[sts[i].stationId].name;
+    const others = D.lines.filter(
+      (l) => l.id !== line.id && l.stations.some((s) => by.station[s.stationId].name === name),
+    );
+    rows += `<div class="pm-st"><div class="pm-name">${esc(name)}</div><div class="pm-rail"><i class="pm-dot"></i></div><div class="pm-tr">${others.map((l) => `<a class="pm-chip" style="background:${esc(l.color)}" href="#/positions?line=${esc(l.id)}">${esc(l.name)}</a>`).join('')}</div></div>`;
     if (i < segs)
-      rows += `<div class="st seg" data-seg="${i}" style="min-height:64px"><div class="track" style="grid-column:1"></div><div class="track" style="grid-column:2"></div><div class="track" style="grid-column:3"></div></div>`;
+      rows += `<div class="pm-seg seg" data-seg="${i}"><div class="track"></div><div class="pm-rail"></div><div class="track"></div></div>`;
   }
-  const html = `<div class="row"><div>${sel}</div></div>
-    <div class="stat"><div><b>${D.positions.filter((p) => p.lineId === line.id).length}</b><span class="muted">走行中</span></div><div><b>${n}</b><span class="muted">駅</span></div><div><b>${esc(by.company[line.companyId]?.name || '')}</b><span class="muted">事業者</span></div></div>
-    <div>${favBtn('line', line.id)}</div>
-    <p class="muted">左=下り方向 / 右=上り方向(疑似走行表示・約4分/区間)。列車をタップで詳細。</p>
-    <div class="diagram" style="--lc:${esc(line.color)}">${rows}</div>`;
+  const html = `<div class="pm-banner" style="--lc:${esc(line.color)}"><span class="pm-mark">${esc(line.name.slice(0, 1))}</span>
+      <div><b>${esc(line.name)}</b><small>${esc(co?.name || '')} / ${n}駅${line.isLoop ? ' / 環状' : ''}</small></div>
+      <div class="pm-fav">${favBtn('line', line.id)}</div></div>
+    <div class="row">${sel}</div>
+    <div class="pm-bar"><div class="pm-seg-btns" role="group" aria-label="方向">
+      <button data-pmf="all" class="${posFilter === 'all' ? 'on' : ''}">全て</button>
+      <button data-pmf="down" class="${posFilter === 'down' ? 'on' : ''}">▼ ${dn}</button>
+      <button data-pmf="up" class="${posFilter === 'up' ? 'on' : ''}">▲ ${up}</button></div>
+      <div class="pm-upd"><span id="pmcount"></span><span id="pmtime"></span></div></div>
+    <div class="pm-wrap" style="--lc:${esc(line.color)}">
+      <div class="pm-head"><span>▼ ${dn}</span><span></span><span>▲ ${up}</span></div>
+      <div class="diagram">${rows}</div></div>
+    <p class="muted">位置は時刻表をもとにした擬似表示です。列車をタップすると詳細が開きます。</p>`;
   return { html, line, idx, segs };
 }
 
 function placeTrains(ctx) {
+  curCtx = ctx;
   const { line, idx, segs } = ctx;
   document.querySelectorAll('.tr').forEach((e) => e.remove());
   const adv = (Date.now() - loadedAt) / 1000 / SEGMENT_SECONDS;
+  let shown = 0;
   for (const p of D.positions.filter((p) => p.lineId === line.id)) {
     const a = idx[p.from];
     const b = idx[p.to];
     if (a === undefined || b === undefined) continue;
     const down = b === (a + 1) % line.stations.length;
+    if (posFilter !== 'all' && (posFilter === 'down') !== down) continue;
     const t = by.train[p.trainId];
     let pos = down ? a + p.progress : Math.min(a, b) + (1 - p.progress);
     pos = (((down ? pos + adv : pos - adv) % segs) + segs) % segs;
@@ -221,14 +246,78 @@ function placeTrains(ctx) {
       `.seg[data-seg="${seg}"] .track:nth-child(${down ? 1 : 3})`,
     );
     if (!cell) continue;
-    const el = document.createElement('a');
+    const next = line.stations[(down ? seg + 1 : seg) % line.stations.length];
+    const el = document.createElement('button');
     el.className = `tr pulse ${down ? 'down' : 'up'}`;
-    el.href = `#/train/${t.id}`;
-    el.style.background = by.type[t.typeId].color;
+    el.dataset.train = t.id;
+    el.dataset.next = by.station[next.stationId].name;
+    el.dataset.dir = dirNames(line)[down ? 0 : 1];
+    el.style.setProperty('--tc', by.type[t.typeId].color);
     el.style.top = `${(down ? frac : 1 - frac) * 100}%`;
-    el.textContent = `${t.number} ${t.destination.split(' ')[0]}`;
+    el.innerHTML = `<i>${down ? '▼' : '▲'}</i><b>${esc(by.type[t.typeId].name)}</b> ${esc(t.destination.split(' ')[0])}`;
     cell.appendChild(el);
+    shown++;
   }
+  const c = $('#pmcount');
+  if (c) c.textContent = `走行中 ${shown}本`;
+  const tm = $('#pmtime');
+  if (tm) {
+    const n = jstNow();
+    tm.textContent = `${pad(n.h)}:${pad(n.m)} 更新`;
+  }
+}
+
+function openSheet(btn) {
+  const t = by.train[btn.dataset.train];
+  if (!t) return;
+  const ty = by.type[t.typeId];
+  let sh = $('#sheet');
+  if (!sh) {
+    sh = document.createElement('div');
+    sh.id = 'sheet';
+    sh.setAttribute('role', 'dialog');
+    sh.setAttribute('aria-modal', 'true');
+    document.body.appendChild(sh);
+  }
+  sh.innerHTML = `<div class="sh-back" data-close></div><div class="sh-card">
+    <div class="sh-grip"></div>
+    <div class="sh-top">${chip(ty.name, ty.color)} <b>${esc(t.number)}</b> ${esc(t.name || '')}<button class="sh-x" data-close aria-label="閉じる">✕</button></div>
+    <div class="sh-dest">${esc(t.destination)} <small>行き</small></div>
+    <div class="sh-grid"><div><small>進行方向</small><b>${esc(btn.dataset.dir)}</b></div>
+      <div><small>次の駅</small><b>${esc(btn.dataset.next)}</b></div>
+      <div><small>編成</small><b>${esc(t.formation || '—')}</b></div></div>
+    <a class="go sh-link" href="#/train/${esc(t.id)}">列車の詳細・席番表を見る</a></div>`;
+  sh.hidden = false;
+}
+const closeSheet = () => {
+  const sh = $('#sheet');
+  if (sh) sh.hidden = true;
+};
+
+function seatView(t) {
+  if (!t.seats || !t.seats.length)
+    return '<div class="card"><p class="muted">この列車の席番表は登録されていません (座席指定のない列車など)。</p></div>';
+  const kinds = [...new Set(t.seats.map((s) => s.kind))];
+  const kc = (k) => (k.includes('グリーン') ? 'g' : k.includes('指定') ? 'r' : 'f');
+  const legend = kinds.map((k) => `<span class="sk ${kc(k)}">${esc(k)}</span>`).join('');
+  const cars = t.seats
+    .map((s, i) => {
+      const groups = s.layout.split('|');
+      const letters = groups.join('');
+      const head = groups
+        .map((g) => [...g].map((c) => `<th>${esc(c)}</th>`).join(''))
+        .join('<th class="aisle"></th>');
+      const body = Array.from({ length: s.rows }, (_, r) => {
+        const cells = groups
+          .map((g) => [...g].map((c) => `<td>${r + 1}${esc(c)}</td>`).join(''))
+          .join('<td class="aisle"></td>');
+        return `<tr><th>${r + 1}</th>${cells}</tr>`;
+      }).join('');
+      return `<details class="seatcar"${i === 0 ? ' open' : ''}><summary><b>${esc(s.car)}号車</b> <span class="sk ${kc(s.kind)}">${esc(s.kind)}</span> <span class="muted">${s.rows * letters.length}席</span></summary>
+        <div class="seatwrap"><table class="seat ${kc(s.kind)}"><thead><tr><th>列</th>${head}</tr></thead><tbody>${body}</tbody></table></div></details>`;
+    })
+    .join('');
+  return `<div class="card"><div class="row">${legend}</div><p class="muted">座席番号は「列+記号」(例: 3A) です。通路をはさんで記号が分かれます。</p>${cars}</div>`;
 }
 
 function trainView(id) {
@@ -237,7 +326,12 @@ function trainView(id) {
   pushRecent(id);
   const ty = by.type[t.typeId];
   const eq = t.equipment
-    ? `<div class="eq">${EQUIPMENT.map(([k, i, l]) => `<div class="${t.equipment[k] ? '' : 'off'}"><div style="font-size:24px">${i}</div>${l}<br>${t.equipment[k] ? '○' : '×'}</div>`).join('')}</div>`
+    ? `<div class="eq">${eqDefs()
+        .map(
+          ([k, i, l]) =>
+            `<div class="${t.equipment[k] ? '' : 'off'}"><div style="font-size:24px">${i}</div>${l}<br>${t.equipment[k] ? '○' : '×'}</div>`,
+        )
+        .join('')}</div>`
     : '<p class="muted">設備情報なし</p>';
   const stops = t.stops
     .map(
@@ -250,7 +344,7 @@ function trainView(id) {
     `<div class="card">${favBtn('train', t.id)} ${chip(ty.name, ty.color)} ${esc(by.line[t.lineId].name)} 行先: <b>${esc(t.destination)}</b>
     <table><tr><th>編成番号</th><td>${esc(t.formation || '—')}</td><th>運用番号</th><td>${esc(t.operation || '—')}</td></tr>
     <tr><th>所属</th><td>${esc(t.depot || '—')}</td><th>車両形式</th><td>${esc(t.vehicleModel || '—')}</td></tr></table></div>
-    <h2>設備情報</h2>${eq}<h2>停車駅一覧</h2>
+    <h2>設備情報</h2>${eq}<h2>席番表</h2>${seatView(t)}<h2>停車駅一覧</h2>
     <div class="card"><table><tr><th>駅</th><th>到着</th><th>発車</th><th>のりば</th></tr>${stops}</table></div>`,
   );
 }
@@ -399,7 +493,12 @@ function equipmentView() {
   const rows = D.trains
     .map(
       (t) =>
-        `<div class="card"><b>${trainLink(t)}</b> ${esc(t.destination)}<div class="eq" style="margin-top:8px">${EQUIPMENT.map(([k, i, l]) => `<div class="${t.equipment && t.equipment[k] ? '' : 'off'}">${i} ${l}</div>`).join('')}</div></div>`,
+        `<div class="card"><b>${trainLink(t)}</b> ${esc(t.destination)}<div class="eq" style="margin-top:8px">${eqDefs()
+          .map(
+            ([k, i, l]) =>
+              `<div class="${t.equipment && t.equipment[k] ? '' : 'off'}">${i} ${l}</div>`,
+          )
+          .join('')}</div></div>`,
     )
     .join('');
   return page('設備情報', rows);
@@ -564,6 +663,7 @@ function searchView(q) {
 /* ---------- router ---------- */
 function render() {
   clearInterval(timer);
+  closeSheet();
   const [path, qs] = (location.hash.slice(1) || '/').split('?');
   const q = new URLSearchParams(qs || '');
   const parts = path.split('/').filter(Boolean);
@@ -608,7 +708,21 @@ function render() {
       app.innerHTML = routeView(q);
       break;
     case 'admin':
-      Admin.render(app, parts.slice(1), q);
+      Auth.gate(app, () => {
+        Admin.render(app, parts.slice(1), q);
+        const h = app.querySelector('h1');
+        if (h)
+          h.insertAdjacentHTML(
+            'afterend',
+            ' <button class="fav" id="logout" style="flex:0 0 auto;margin-left:10px">ログアウト</button>',
+          );
+        const lo = $('#logout');
+        if (lo)
+          lo.onclick = () => {
+            Auth.logout();
+            location.hash = '#/';
+          };
+      });
       break;
     case 'links':
       app.innerHTML = linksView();
@@ -685,6 +799,17 @@ async function main() {
     return;
   }
   index();
+  document.addEventListener('click', (e) => {
+    const t = e.target.closest('.tr[data-train]');
+    if (t) return openSheet(t);
+    if (e.target.closest('[data-close]')) return closeSheet();
+    const f = e.target.closest('[data-pmf]');
+    if (f) {
+      posFilter = f.dataset.pmf;
+      document.querySelectorAll('[data-pmf]').forEach((b) => b.classList.toggle('on', b === f));
+      if (curCtx) placeTrains(curCtx);
+    }
+  });
   window.addEventListener('hashchange', render);
   render();
 }
