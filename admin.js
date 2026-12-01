@@ -530,8 +530,25 @@ const Admin = (() => {
       href: URL.createObjectURL(blob),
       download: name,
     });
+    a.style.display = 'none';
+    document.body.appendChild(a);
     a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    setTimeout(() => {
+      a.remove();
+      URL.revokeObjectURL(a.href);
+    }, 4000);
+  };
+  const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  const saveXlsx = (build, name) => {
+    try {
+      if (typeof XLSX === 'undefined')
+        throw new Error('Excel ライブラリが読み込めていません。再読み込みしてください。');
+      const out = XLSX.write(build(), { bookType: 'xlsx', type: 'array' });
+      download(new Blob([out], { type: XLSX_MIME }), name);
+      say(`<div class="card">「${name}」をダウンロードしました。</div>`);
+    } catch (e) {
+      say(`<div class="card err">ダウンロードに失敗しました: ${e.message}</div>`);
+    }
   };
   const say = (html) => (document.querySelector('#adminmsg').innerHTML = html);
 
@@ -558,9 +575,9 @@ const Admin = (() => {
 
     const $b = (id) => app.querySelector(id);
     $b('#b-tpl').onclick = () =>
-      XLSX.writeFile(TT.templateWorkbook(XLSX), 'TrainTrackerJP-template.xlsx');
+      saveXlsx(() => TT.templateWorkbook(XLSX), 'TrainTrackerJP-template.xlsx');
     $b('#b-exp').onclick = () =>
-      XLSX.writeFile(TT.exportWorkbook(D, XLSX), 'TrainTrackerJP-data.xlsx');
+      saveXlsx(() => TT.exportWorkbook(D, XLSX), 'TrainTrackerJP-data.xlsx');
     $b('#b-json').onclick = () =>
       download(new Blob([JSON.stringify(D)], { type: 'application/json' }), 'data.json');
     $b('#b-xlsx').onchange = async (e) => {
