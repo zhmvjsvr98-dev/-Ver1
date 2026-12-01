@@ -1,0 +1,33 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: traintracker
+      POSTGRES_PASSWORD: traintracker
+      POSTGRES_DB: traintracker
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - '5432:5432'
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U traintracker']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://traintracker:traintracker@db:5432/traintracker?schema=public
+      AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET を .env に設定してください (cp .env.example .env)}
+      ADMIN_MEMBER_ID: ${ADMIN_MEMBER_ID:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin1234}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+    ports:
+      - '3000:3000'
+
+volumes:
+  pgdata:
