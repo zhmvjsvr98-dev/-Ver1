@@ -10,6 +10,7 @@ const NAV = [
   ['#/route', '乗換案内'],
   ['#/formations', '編成'],
   ['#/equipment', '設備'],
+  ['#/seats', '席番表'],
   ['#/operations', '運用表'],
   ['#/lines', '路線'],
   ['#/links', '運行情報リンク'],
@@ -163,6 +164,7 @@ const HOME_TILES = [
   ['#/lines', '🗺️', '路線一覧', '対応路線と駅', '#be123c', '#fb7185'],
   ['#/formations', '🚃', '編成情報', '形式・製造年・所属', '#334155', '#94a3b8'],
   ['#/equipment', '🔌', '設備情報', 'Wi-Fi・コンセントほか', '#047857', '#34d399'],
+  ['#/seats', '💺', '席番表', '号車ごとの座席配置を表で確認', '#7c3aed', '#f0abfc'],
   ['#/operations', '🔁', '運用表', '列車の運用をタイムラインで', '#9a3412', '#fb923c'],
   ['#/links', '🔗', '運行情報リンク', '各社公式サイトへ', '#0e7490', '#22d3ee'],
 ];
@@ -504,6 +506,16 @@ function equipmentView() {
   return page('設備情報', rows);
 }
 
+function seatsView() {
+  const rows = D.trains
+    .map(
+      (t) =>
+        `<details class="card"><summary><b>${esc(t.name || t.number)}</b> ${esc(t.number)} ${esc(t.destination)}行 <span class="muted">${t.seats && t.seats.length ? t.seats.length + '両' : '席番表なし'}</span></summary>${seatView(t)}<p>${trainLink(t)}</p></details>`,
+    )
+    .join('');
+  return page('席番表', rows);
+}
+
 function operationsView() {
   const rows = D.operations
     .map(
@@ -694,6 +706,9 @@ function render() {
       break;
     case 'formations':
       app.innerHTML = formationsView();
+      break;
+    case 'seats':
+      app.innerHTML = seatsView();
       break;
     case 'equipment':
       app.innerHTML = equipmentView();

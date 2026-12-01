@@ -1,4 +1,4 @@
-const CACHE = 'ttjp-v3';
+const CACHE = 'ttjp-v4';
 const ASSETS = [
   './',
   'index.html',
