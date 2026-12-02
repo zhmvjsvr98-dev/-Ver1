@@ -4,6 +4,7 @@
 const Admin = (() => {
   const TABS = [
     ['', 'データ管理'],
+    ['bulk', '一括入力'],
     ['companies', '鉄道会社'],
     ['lines', '路線'],
     ['stations', '駅'],
@@ -589,7 +590,7 @@ const Admin = (() => {
           <div><b>${n(D.companies)}</b><span class="muted">会社</span></div><div><b>${n(D.lines)}</b><span class="muted">路線</span></div>
           <div><b>${n(D.stations)}</b><span class="muted">駅</span></div><div><b>${n(D.trains)}</b><span class="muted">列車</span></div>
           <div><b>${n(D.timetables)}</b><span class="muted">時刻表行</span></div></div></div>
-      <div class="card"><b>Excel でデータを追加・更新</b>
+      <div class="card"><b>Excel でデータを追加・更新</b> <span class="muted">(ダウンロードできない場合は「一括入力」タブか各タブの追加フォームを使用)</span>
         <ol class="muted"><li>「テンプレートを入手」で入力用 Excel をダウンロード (記入例つき)</li>
         <li>Excel に路線・駅・列車・時刻表などを入力して保存</li><li>「Excelを取り込む」で読み込み (同名は上書き、無ければ追加)</li></ol>
         <div class="row"><button class="go" id="b-tpl">テンプレートを入手</button>
@@ -646,6 +647,74 @@ const Admin = (() => {
       if (!confirm('このブラウザでの編集内容を破棄して、初期データに戻しますか?')) return;
       await DB.del('data');
       location.reload();
+    };
+  }
+
+  /* ---- テキスト一括入力 (Excel不要) ---- */
+  function bulkPage(app) {
+    app.querySelector('#adminbody').innerHTML = `
+      <div class="card"><b>路線・駅をまとめて追加</b>
+        <p class="muted">1行に1路線。<code>会社名|路線名|駅1:所要分,駅2:所要分,駅3</code> の形式です (所要分は次の駅までの分数。省略可)。末尾に <code>|環状</code> を付けると環状線になります。同名の路線は駅順を上書きし、無い会社・駅は自動で作成され、路線カラーは自動設定されます。</p>
+        <textarea class="field" id="bk-lines" rows="7" style="width:100%" placeholder="例:&#10;JR東日本|山手線|東京:2,神田:2,秋葉原|環状&#10;東京メトロ|丸ノ内線|池袋:3,新宿:3,東京"></textarea>
+        <div class="row"><button class="go" id="bk-lines-go">追加する</button></div></div>
+      <div class="card"><b>設備をまとめて追加</b>
+        <p class="muted">1行に1設備。<code>設備名|アイコン</code> (アイコンは絵文字、省略可)。</p>
+        <textarea class="field" id="bk-eq" rows="4" style="width:100%" placeholder="例:&#10;ベビーカースペース|👶"></textarea>
+        <div class="row"><button class="go" id="bk-eq-go">追加する</button></div></div>
+      <div id="adminmsg" role="status"></div>
+      <p class="muted">列車・時刻表は「列車」「時刻表」タブ、席番表は列車フォームから入力できます。</p>`;
+    const rep = new Set();
+    const done = async (n, warns) => {
+      D = TT.normalize(D) || D;
+      await commit();
+      say(
+        `<div class="card"><b>${n}件を追加・更新しました。</b>${warns.length ? `<ul class="err">${warns.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}</div>`,
+      );
+    };
+    const split = (id) =>
+      app
+        .querySelector(id)
+        .value.split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean);
+    app.querySelector('#bk-lines-go').onclick = async () => {
+      const warns = [];
+      let n = 0;
+      split('#bk-lines').forEach((l, i) => {
+        const [co, name, st, loop] = l.split(/[|｜]/).map((x) => x.trim());
+        if (!co || !name || !st)
+          return warns.push(`${i + 1}行目: 「会社|路線|駅リスト」の形式で入力してください`);
+        const company = TT.ensureCompany(D, co, rep);
+        let line = D.lines.find((x) => x.name === name && x.companyId === company.id);
+        if (!line) {
+          line = {
+            id: TT.mkId('ln', co + name),
+            name,
+            color: '',
+            isLoop: false,
+            companyId: company.id,
+            stations: [],
+          };
+          D.lines.push(line);
+        }
+        line.isLoop = /環状|loop/i.test(loop || '');
+        line.color = TT.lineColor(name, company.color);
+        TT.setLineStations(D, line, TT.parseStationList(st), rep);
+        n++;
+      });
+      await done(n, warns);
+    };
+    app.querySelector('#bk-eq-go').onclick = async () => {
+      D.equipment = [...TT.eqList(D)];
+      let n = 0;
+      split('#bk-eq').forEach((l) => {
+        const [label, icon] = l.split(/[|｜]/).map((x) => x.trim());
+        let e = D.equipment.find((x) => x.label === label);
+        if (!e) D.equipment.push((e = { key: TT.mkId('eq', label), icon: '', label }));
+        if (icon) e.icon = icon;
+        n++;
+      });
+      await done(n, []);
     };
   }
 
@@ -721,6 +790,7 @@ const Admin = (() => {
       <div id="adminbody"></div>`;
     if (R[key]) resourcePage(app, key, q);
     else if (key === 'timetable') timetablePage(app);
+    else if (key === 'bulk') bulkPage(app);
     else dataPage(app);
   }
 
