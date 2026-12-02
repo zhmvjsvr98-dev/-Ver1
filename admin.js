@@ -4,7 +4,6 @@
 const Admin = (() => {
   const TABS = [
     ['', 'データ管理'],
-    ['bulk', '一括入力'],
     ['companies', '鉄道会社'],
     ['lines', '路線'],
     ['stations', '駅'],
@@ -508,6 +507,7 @@ const Admin = (() => {
         vals[f.k] = f.t === 'bool' ? fd.has(f.k) : String(fd.get(f.k) ?? '').trim();
       const err = r.save(vals, item);
       if (err) return (dlg.querySelector('#formerr').textContent = err);
+      if (key === 'trains') TT.timetableFromTrains(D);
       await commit();
       dlg.close();
       rerender();
@@ -548,177 +548,28 @@ const Admin = (() => {
             return;
           const err = r.remove(x);
           if (err) return alert(err);
+          if (key === 'trains') TT.timetableFromTrains(D);
           await commit();
           rerender();
         }),
     );
   }
 
-  /* ---- データ管理 (Excel / JSON) ---- */
-  const download = (blob, name) => {
-    const a = Object.assign(document.createElement('a'), {
-      href: URL.createObjectURL(blob),
-      download: name,
-    });
-    a.style.display = 'none';
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(() => {
-      a.remove();
-      URL.revokeObjectURL(a.href);
-    }, 4000);
-  };
-  const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-  const saveXlsx = (build, name) => {
-    try {
-      if (typeof XLSX === 'undefined')
-        throw new Error('Excel ライブラリが読み込めていません。再読み込みしてください。');
-      const out = XLSX.write(build(), { bookType: 'xlsx', type: 'array' });
-      download(new Blob([out], { type: XLSX_MIME }), name);
-      say(`<div class="card">「${name}」をダウンロードしました。</div>`);
-    } catch (e) {
-      say(`<div class="card err">ダウンロードに失敗しました: ${e.message}</div>`);
-    }
-  };
   const say = (html) => (document.querySelector('#adminmsg').innerHTML = html);
 
+  /* ---- データ管理: 収録データ総数 ---- */
   function dataPage(app) {
     const n = (l) => l.length.toLocaleString();
     app.querySelector('#adminbody').innerHTML = `
-      <div class="card"><b>収録データ</b>${D.edited ? ' <span class="chip" style="background:#d97706">このブラウザで編集済み</span>' : ''}
+      <div class="card"><b>収録データ総数</b>
         <div class="stat" style="flex-wrap:wrap">
           <div><b>${n(D.companies)}</b><span class="muted">会社</span></div><div><b>${n(D.lines)}</b><span class="muted">路線</span></div>
           <div><b>${n(D.stations)}</b><span class="muted">駅</span></div><div><b>${n(D.trains)}</b><span class="muted">列車</span></div>
-          <div><b>${n(D.timetables)}</b><span class="muted">時刻表行</span></div></div></div>
-      <div class="card"><b>Excel でデータを追加・更新</b> <span class="muted">(ダウンロードできない場合は「一括入力」タブか各タブの追加フォームを使用)</span>
-        <ol class="muted"><li>「テンプレートを入手」で入力用 Excel をダウンロード (記入例つき)</li>
-        <li>Excel に路線・駅・列車・時刻表などを入力して保存</li><li>「Excelを取り込む」で読み込み (同名は上書き、無ければ追加)</li></ol>
-        <div class="row"><button class="go" id="b-tpl">テンプレートを入手</button>
-        <label class="go filebtn">Excelを取り込む<input type="file" id="b-xlsx" accept=".xlsx,.xls,.csv" hidden /></label>
-        <button class="go" id="b-exp">現在のデータをExcelに書き出す</button></div></div>
-      <div id="adminmsg" role="status"></div>
-      <div class="card"><b>JSON / 初期化</b>
-        <p class="muted">編集内容はこのブラウザにだけ保存されます。サイトに公開するには「JSONを書き出す」で得た <code>data.json</code> を GitHub の <code>docs/</code> に置き換えて commit してください。</p>
-        <div class="row"><button class="go" id="b-json">JSONを書き出す</button>
-        <label class="go filebtn">JSONを読み込む<input type="file" id="b-jin" accept=".json" hidden /></label>
-        <button class="fav" id="b-reset" style="flex:0 0 auto">初期データに戻す</button></div></div>`;
-
-    const $b = (id) => app.querySelector(id);
-    $b('#b-tpl').onclick = () =>
-      saveXlsx(() => TT.templateWorkbook(XLSX), 'TrainTrackerJP-template.xlsx');
-    $b('#b-exp').onclick = () =>
-      saveXlsx(() => TT.exportWorkbook(D, XLSX), 'TrainTrackerJP-data.xlsx');
-    $b('#b-json').onclick = () =>
-      download(new Blob([JSON.stringify(D)], { type: 'application/json' }), 'data.json');
-    $b('#b-xlsx').onchange = async (e) => {
-      const file = e.target.files[0];
-      if (!file) return;
-      try {
-        const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
-        const res = TT.importWorkbook(D, XLSX, wb);
-        await commit();
-        const parts =
-          Object.entries(res.counts)
-            .map(([k, v]) => `${esc(k)} ${v}件`)
-            .join('、') || '取り込めるシートがありませんでした';
-        say(
-          `<div class="card"><b>取り込み結果</b>: ${parts}${res.warnings.length ? `<ul class="err">${res.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}</div>`,
-        );
-      } catch (err) {
-        say(`<div class="card err">読み込みに失敗しました: ${esc(err.message)}</div>`);
-      }
-      e.target.value = '';
-    };
-    $b('#b-jin').onchange = async (e) => {
-      const file = e.target.files[0];
-      if (!file) return;
-      try {
-        const next = JSON.parse(await file.text());
-        if (!Array.isArray(next.lines) || !Array.isArray(next.stations))
-          throw new Error('data.json の形式ではありません');
-        D = Object.assign(TT.emptyData(), next);
-        await commit();
-        render(app, [], new URLSearchParams());
-      } catch (err) {
-        say(`<div class="card err">${esc(err.message)}</div>`);
-      }
-    };
-    $b('#b-reset').onclick = async () => {
-      if (!confirm('このブラウザでの編集内容を破棄して、初期データに戻しますか?')) return;
-      await DB.del('data');
-      location.reload();
-    };
+          <div><b>${n(D.formations)}</b><span class="muted">編成</span></div><div><b>${n(TT.eqList(D))}</b><span class="muted">設備</span></div>
+          <div><b>${n(D.timetables)}</b><span class="muted">時刻表行</span></div></div></div>`;
   }
 
-  /* ---- テキスト一括入力 (Excel不要) ---- */
-  function bulkPage(app) {
-    app.querySelector('#adminbody').innerHTML = `
-      <div class="card"><b>路線・駅をまとめて追加</b>
-        <p class="muted">1行に1路線。<code>会社名|路線名|駅1:所要分,駅2:所要分,駅3</code> の形式です (所要分は次の駅までの分数。省略可)。末尾に <code>|環状</code> を付けると環状線になります。同名の路線は駅順を上書きし、無い会社・駅は自動で作成され、路線カラーは自動設定されます。</p>
-        <textarea class="field" id="bk-lines" rows="7" style="width:100%" placeholder="例:&#10;JR東日本|山手線|東京:2,神田:2,秋葉原|環状&#10;東京メトロ|丸ノ内線|池袋:3,新宿:3,東京"></textarea>
-        <div class="row"><button class="go" id="bk-lines-go">追加する</button></div></div>
-      <div class="card"><b>設備をまとめて追加</b>
-        <p class="muted">1行に1設備。<code>設備名|アイコン</code> (アイコンは絵文字、省略可)。</p>
-        <textarea class="field" id="bk-eq" rows="4" style="width:100%" placeholder="例:&#10;ベビーカースペース|👶"></textarea>
-        <div class="row"><button class="go" id="bk-eq-go">追加する</button></div></div>
-      <div id="adminmsg" role="status"></div>
-      <p class="muted">列車・時刻表は「列車」「時刻表」タブ、席番表は列車フォームから入力できます。</p>`;
-    const rep = new Set();
-    const done = async (n, warns) => {
-      D = TT.normalize(D) || D;
-      await commit();
-      say(
-        `<div class="card"><b>${n}件を追加・更新しました。</b>${warns.length ? `<ul class="err">${warns.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}</div>`,
-      );
-    };
-    const split = (id) =>
-      app
-        .querySelector(id)
-        .value.split('\n')
-        .map((l) => l.trim())
-        .filter(Boolean);
-    app.querySelector('#bk-lines-go').onclick = async () => {
-      const warns = [];
-      let n = 0;
-      split('#bk-lines').forEach((l, i) => {
-        const [co, name, st, loop] = l.split(/[|｜]/).map((x) => x.trim());
-        if (!co || !name || !st)
-          return warns.push(`${i + 1}行目: 「会社|路線|駅リスト」の形式で入力してください`);
-        const company = TT.ensureCompany(D, co, rep);
-        let line = D.lines.find((x) => x.name === name && x.companyId === company.id);
-        if (!line) {
-          line = {
-            id: TT.mkId('ln', co + name),
-            name,
-            color: '',
-            isLoop: false,
-            companyId: company.id,
-            stations: [],
-          };
-          D.lines.push(line);
-        }
-        line.isLoop = /環状|loop/i.test(loop || '');
-        line.color = TT.lineColor(name, company.color);
-        TT.setLineStations(D, line, TT.parseStationList(st), rep);
-        n++;
-      });
-      await done(n, warns);
-    };
-    app.querySelector('#bk-eq-go').onclick = async () => {
-      D.equipment = [...TT.eqList(D)];
-      let n = 0;
-      split('#bk-eq').forEach((l) => {
-        const [label, icon] = l.split(/[|｜]/).map((x) => x.trim());
-        let e = D.equipment.find((x) => x.label === label);
-        if (!e) D.equipment.push((e = { key: TT.mkId('eq', label), icon: '', label }));
-        if (icon) e.icon = icon;
-        n++;
-      });
-      await done(n, []);
-    };
-  }
-
-  /* ---- 時刻表の自動生成 ---- */
+  /* ---- 時刻表: 列車の発車時刻から自動作成 ---- */
   function timetablePage(app) {
     const rows = {};
     D.timetables.forEach((t) => {
@@ -726,61 +577,25 @@ const Admin = (() => {
       rows[k] = (rows[k] || 0) + 1;
     });
     app.querySelector('#adminbody').innerHTML = `
-      <div class="card"><b>時刻表を自動生成</b>
-        <p class="muted">始発〜終発を一定間隔で並べた時刻表を、路線の駅間所要時間から作ります。同じ 路線・種別・曜日 の既存データは置き換わります。実際のダイヤは Excel の「時刻表」シートで取り込んでください。</p>
-        <form id="genform" class="formgrid">
-          <select class="field" name="lineId" required><option value="">路線を選択</option>${options(
-            D.lines.map((l) => [l.id, l.name]),
-            '',
-          )}</select>
-          <input class="field" name="typeName" list="dl_types" placeholder="種別 (例: 普通)" value="普通" required />
-          <datalist id="dl_types">${D.types.map((t) => `<option value="${esc(t.name)}">`).join('')}</datalist>
-          <select class="field" name="day"><option value="2">毎日</option><option value="0">平日</option><option value="1">土休日</option></select>
-          <select class="field" name="dir"><option value="both">上下とも</option><option value="down">下りのみ</option><option value="up">上りのみ</option></select>
-          <label class="muted">始発<input class="field" type="time" name="from" value="05:00" /></label>
-          <label class="muted">終発<input class="field" type="time" name="to" value="23:30" /></label>
-          <label class="muted">間隔(分)<input class="field" type="number" name="interval" min="1" max="120" value="10" /></label>
-          <button class="go">生成</button></form></div>
+      <div class="card"><b>列車の発車時刻から時刻表を作成</b>
+        <p class="muted">「列車」タブに登録した各列車の停車駅の発車時刻を、駅時刻表に反映します。列車を追加・編集・削除したときも自動で更新されます。列車のある路線の時刻表は、列車の内容に置き換わります。</p>
+        <div class="row"><button class="go" id="ttbuild">列車から時刻表を作成</button></div></div>
       <div id="adminmsg" role="status"></div>
-      <div class="card"><b>登録済みの時刻表</b><table><tr><th>路線</th><th>種別</th><th>行数</th><th></th></tr>
+      <div class="card"><b>登録済みの時刻表</b><table><tr><th>路線</th><th>種別</th><th>行数</th></tr>
         ${
           Object.entries(rows)
             .map(([k, n]) => {
               const [l, t] = k.split('|');
-              return `<tr><td>${esc(nameOf(D.lines, l))}</td><td>${esc(nameOf(D.types, t))}</td><td>${n.toLocaleString()}</td><td><button class="fav" data-del="${k}">削除</button></td></tr>`;
+              return `<tr><td>${esc(nameOf(D.lines, l))}</td><td>${esc(nameOf(D.types, t))}</td><td>${n.toLocaleString()}</td></tr>`;
             })
-            .join('') || '<tr><td colspan="4" class="muted">なし</td></tr>'
+            .join('') || '<tr><td colspan="3" class="muted">なし</td></tr>'
         }</table></div>`;
-    app.querySelector('#genform').onsubmit = async (e) => {
-      e.preventDefault();
-      const f = Object.fromEntries(new FormData(e.target));
-      const from = TT.toMin(TT.normTime(f.from));
-      const to = TT.toMin(TT.normTime(f.to));
-      if (from === null || to === null || to < from)
-        return say('<div class="card err">始発・終発を確認してください</div>');
-      const count = TT.generateTimetable(D, {
-        lineId: f.lineId,
-        typeId: TT.ensureType(D, f.typeName).id,
-        day: +f.day,
-        dir: f.dir,
-        from,
-        to,
-        interval: +f.interval,
-      });
+    app.querySelector('#ttbuild').onclick = async () => {
+      const count = TT.timetableFromTrains(D);
       await commit();
       timetablePage(app);
-      say(`<div class="card">${count.toLocaleString()}行を生成しました。</div>`);
+      say(`<div class="card">${count.toLocaleString()}行の時刻表を作成しました。</div>`);
     };
-    app.querySelectorAll('[data-del]').forEach(
-      (b) =>
-        (b.onclick = async () => {
-          const [l, t] = b.dataset.del.split('|');
-          if (!confirm('この路線・種別の時刻表を削除しますか?')) return;
-          D.timetables = D.timetables.filter((x) => !(x[1] === l && x[2] === t));
-          await commit();
-          timetablePage(app);
-        }),
-    );
   }
 
   function render(app, parts, q) {
@@ -790,7 +605,6 @@ const Admin = (() => {
       <div id="adminbody"></div>`;
     if (R[key]) resourcePage(app, key, q);
     else if (key === 'timetable') timetablePage(app);
-    else if (key === 'bulk') bulkPage(app);
     else dataPage(app);
   }
 

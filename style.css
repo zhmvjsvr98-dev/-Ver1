@@ -1141,3 +1141,33 @@ table.seat th.aisle {
 .authcard .go {
   width: 100%;
 }
+
+/* ---- home button / admin tile ---- */
+.homebtn {
+  display: inline-block;
+  margin: 10px 14px 0;
+  padding: 8px 16px;
+  border-radius: 12px;
+  font-weight: 700;
+  color: #fff;
+  text-decoration: none;
+  background: linear-gradient(135deg, #1d4ed8, #38bdf8);
+  box-shadow: 0 3px 0 rgb(0 0 0 / 0.22);
+}
+.homebtn[hidden] {
+  display: none;
+}
+.homebtn:active {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+@media (max-width: 520px) {
+  .tile.adm {
+    grid-column: span 2;
+    flex-direction: row;
+    align-items: center;
+  }
+}
+.tile.adm {
+  min-height: 104px;
+}

@@ -2,20 +2,6 @@
 
 const SEGMENT_SECONDS = 240;
 const TRANSFER_MIN = 5;
-const NAV = [
-  ['#/', 'ホーム'],
-  ['#/positions', '走行位置'],
-  ['#/timetable', '駅時刻表'],
-  ['#/board', '発車標'],
-  ['#/route', '乗換案内'],
-  ['#/formations', '編成'],
-  ['#/equipment', '設備'],
-  ['#/seats', '席番表'],
-  ['#/operations', '運用表'],
-  ['#/lines', '路線'],
-  ['#/links', '運行情報リンク'],
-  ['#/admin', '管理'],
-];
 const eqDefs = () => TT.eqList(D).map((e) => [e.key, e.icon, e.label]);
 
 const $ = (s) => document.querySelector(s);
@@ -72,13 +58,6 @@ async function commit() {
   index();
   await DB.set('data', D);
 }
-const TABS = [
-  ['#/', 'ホーム', '🏠'],
-  ['#/positions', '走行位置', '🚆'],
-  ['#/board', '発車標', '🕒'],
-  ['#/route', '乗換', '🔀'],
-  ['#/lines', '路線', '🗺️'],
-];
 
 const store = {
   get: (k, d) => {
@@ -158,6 +137,7 @@ function homeLists() {
 
 const HOME_TILES = [
   ['#/positions', '🚆', '走行位置', '路線上の列車をリアルタイム風に表示', '#1d4ed8', '#38bdf8', 1],
+  ['#/admin', '🛠️', '管理画面', 'ログインしてデータを編集', '#1f2937', '#6b7280', 2],
   ['#/route', '🔀', '乗換案内', '時刻つきで最短ルートを検索', '#0f766e', '#2dd4bf', 1],
   ['#/board', '🕒', '駅発車標', '会社ごとの電光掲示板', '#b45309', '#fbbf24'],
   ['#/timetable', '📅', '駅時刻表', '時間別の発車一覧', '#6d28d9', '#a78bfa'],
@@ -172,7 +152,7 @@ const HOME_TILES = [
 function home() {
   const tiles = HOME_TILES.map(
     ([h, ic, t, d, c1, c2, big]) =>
-      `<a class="tile${big ? ' big' : ''}" href="${h}" style="--c1:${c1};--c2:${c2}"><span class="ti-ico">${ic}</span><span class="ti-txt"><b>${t}</b><small>${d}</small></span><span class="ti-go" aria-hidden="true">›</span></a>`,
+      `<a class="tile${big === 1 ? ' big' : big === 2 ? ' adm' : ''}" href="${h}" style="--c1:${c1};--c2:${c2}"><span class="ti-ico">${ic}</span><span class="ti-txt"><b>${t}</b><small>${d}</small></span><span class="ti-go" aria-hidden="true">›</span></a>`,
   ).join('');
   const ann = D.announcements
     .map(
@@ -680,12 +660,7 @@ function render() {
   const q = new URLSearchParams(qs || '');
   const parts = path.split('/').filter(Boolean);
   const app = $('#app');
-  document
-    .querySelectorAll('#tabs a')
-    .forEach((a) => a.classList.toggle('on', a.getAttribute('href') === `#/${parts[0] || ''}`));
-  document
-    .querySelectorAll('#nav a')
-    .forEach((a) => a.classList.toggle('on', a.getAttribute('href') === `#/${parts[0] || ''}`));
+  $('#homebtn').hidden = !parts[0];
   switch (parts[0]) {
     case 'positions': {
       const ctx = positionsView(q.get('line'));
@@ -790,10 +765,8 @@ function render() {
 }
 
 async function main() {
-  $('#tabs').innerHTML = TABS.map(([h, l, i]) => `<a href="${h}"><b>${i}</b>${l}</a>`).join('');
   if ('serviceWorker' in navigator && location.protocol.startsWith('http'))
     navigator.serviceWorker.register('sw.js').catch(() => {});
-  $('#nav').innerHTML = NAV.map(([h, l]) => `<a href="${h}">${l}</a>`).join('');
   if (
     localStorage.getItem('theme') === 'dark' ||
     (!localStorage.getItem('theme') && matchMedia('(prefers-color-scheme: dark)').matches)

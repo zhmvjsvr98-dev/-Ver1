@@ -360,6 +360,30 @@
     return count;
   }
 
+  /* 列車の発車時刻から駅時刻表を作成。列車のある路線の時刻表は置き換える */
+  function timetableFromTrains(D) {
+    const lines = new Set(D.trains.map((t) => t.lineId));
+    D.timetables = D.timetables.filter((r) => !lines.has(r[1]));
+    let count = 0;
+    for (const t of D.trains)
+      for (const s of t.stops || []) {
+        const m = toMin(s.departure);
+        if (m === null) continue;
+        D.timetables.push([
+          s.stationId,
+          t.lineId,
+          t.typeId,
+          2,
+          Math.floor(m / 60) % 24,
+          m % 60,
+          t.destination || '',
+          s.platform || '',
+        ]);
+        count++;
+      }
+    return count;
+  }
+
   /* 列車の停車駅を路線の駅順から自動生成 (o: {lineId,dir,start:'HH:MM'}) */
   function generateTrain(D, o) {
     const line = D.lines.find((l) => l.id === o.lineId);
@@ -1060,6 +1084,7 @@
     rebuildOperations,
     generateTimetable,
     generateTrain,
+    timetableFromTrains,
     SHEETS,
     DEFAULT_EQ,
     eqList,
