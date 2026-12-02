@@ -136,13 +136,24 @@ const Admin = (() => {
       fields: [
         { k: 'name', l: '駅名', req: 1 },
         { k: 'nameKana', l: '読み (ひらがな)' },
+        { k: 'transferMin', l: '標準乗換時間 (分・空欄なら自動)' },
       ],
-      load: (s) => ({ name: s.name, nameKana: s.nameKana || '' }),
+      load: (s) => ({
+        name: s.name,
+        nameKana: s.nameKana || '',
+        transferMin: s.transferMin ? String(s.transferMin) : '',
+      }),
       save(v, s) {
         if (dup(D.stations, 'name', v.name, s))
           return '同じ名前の駅があります (乗換は同名の駅で接続されます)';
+        if (v.transferMin && !(+v.transferMin >= 1 && +v.transferMin <= 60))
+          return '標準乗換時間は 1〜60 の数字で入力してください';
         const item = s || { id: TT.mkId('st', v.name + Date.now()) };
-        Object.assign(item, v);
+        Object.assign(item, {
+          name: v.name,
+          nameKana: v.nameKana,
+          transferMin: +v.transferMin || null,
+        });
         if (!s) D.stations.push(item);
       },
       remove(s) {
@@ -180,10 +191,18 @@ const Admin = (() => {
     },
     trains: {
       label: '列車',
-      list: () => D.trains,
+      list: () => [...D.trains].sort((a, b) => TT.numCmp(a.number, b.number)),
+      match: (t, kw) => TT.trainMatches(D, t, kw),
       title: (t) => t.number,
       cols: [
         ['列車番号', (t) => esc(t.number)],
+        [
+          '運転日',
+          (t) =>
+            t.temporary
+              ? `<span class="chip" style="background:#d97706">臨時</span> ${esc((t.runDates || []).join(', '))}`
+              : TT.DAY_LABEL[t.days ?? 2],
+        ],
         ['路線', (t) => esc(nameOf(D.lines, t.lineId))],
         ['種別', (t) => esc(nameOf(D.types, t.typeId))],
         ['行先', (t) => esc(t.destination)],
@@ -201,6 +220,25 @@ const Admin = (() => {
           list: D.types.map((t) => t.name),
         },
         { k: 'destination', l: '行先', req: 1 },
+        {
+          k: 'days',
+          l: '曜日',
+          t: 'select',
+          req: 1,
+          opts: [
+            ['2', '毎日'],
+            ['0', '平日'],
+            ['1', '土休日'],
+          ],
+        },
+        { k: 'temporary', l: '臨時列車 (チェックすると運行日が必須)', t: 'bool' },
+        {
+          k: 'runDates',
+          l: '運行日 (臨時のとき必須。1行または , 区切りで 2026-12-24 の形式)',
+          t: 'textarea',
+          rows: 2,
+          ph: '2026-12-24, 2026-12-25',
+        },
         { k: 'formation', l: '編成番号' },
         { k: 'operation', l: '運用番号' },
         { k: 'depot', l: '所属' },
@@ -228,6 +266,9 @@ const Admin = (() => {
         lineId: t.lineId,
         typeName: nameOf(D.types, t.typeId),
         destination: t.destination,
+        days: String(t.days ?? 2),
+        temporary: !!t.temporary,
+        runDates: (t.runDates || []).join(', '),
         formation: t.formation || '',
         operation: t.operation || '',
         depot: t.depot || '',
@@ -266,6 +307,9 @@ const Admin = (() => {
         }
         const sp = TT.parseSeats(v.seats);
         if (sp.error) return sp.error;
+        const rd = TT.parseDates(v.runDates);
+        if (rd.bad.length) return `運行日の形式が正しくありません: ${rd.bad.join(', ')}`;
+        if (v.temporary && !rd.dates.length) return '臨時列車は運行日を必ず入力してください';
         const item = t || { id: TT.mkId('tr', v.number + Date.now()) };
         Object.assign(item, {
           number: v.number,
@@ -273,6 +317,9 @@ const Admin = (() => {
           lineId: v.lineId,
           typeId: TT.ensureType(D, v.typeName).id,
           destination: v.destination,
+          days: +v.days === 0 || +v.days === 1 ? +v.days : 2,
+          temporary: !!v.temporary,
+          runDates: v.temporary ? rd.dates : [],
           formation: v.formation || null,
           operation: v.operation || null,
           depot: v.depot || null,
@@ -459,11 +506,13 @@ const Admin = (() => {
               ? false
               : f.k === 'date'
                 ? new Date().toISOString().slice(0, 10)
-                : f.k === 'category'
-                  ? '運行情報'
-                  : f.k === 'cars'
-                    ? 8
-                    : '',
+                : f.k === 'days'
+                  ? '2'
+                  : f.k === 'category'
+                    ? '運行情報'
+                    : f.k === 'cars'
+                      ? 8
+                      : '',
           ]),
         );
     dlg ||= Object.assign(document.createElement('dialog'), { className: 'dlg' });
@@ -518,16 +567,17 @@ const Admin = (() => {
     const r = R[key];
     const kw = (q.get('q') || '').toLowerCase();
     const all = r.list();
-    const list = all.filter(
-      (x) =>
-        !kw ||
-        JSON.stringify(x).toLowerCase().includes(kw) ||
-        r.title(x).toLowerCase().includes(kw),
+    const list = all.filter((x) =>
+      r.match
+        ? r.match(x, kw)
+        : !kw ||
+          JSON.stringify(x).toLowerCase().includes(kw) ||
+          r.title(x).toLowerCase().includes(kw),
     );
     const shown = list.slice(0, 100);
     const rerender = () => render(app, [key], q);
     app.querySelector('#adminbody').innerHTML = `<div class="row" style="margin-bottom:10px">
-        <input class="field" id="adminq" type="search" placeholder="${esc(r.label)}を検索" value="${esc(q.get('q') || '')}" />
+        <input class="field" id="adminq" type="search" placeholder="${key === 'trains' ? '列車番号・行先・路線・鉄道会社・設備で検索' : `${esc(r.label)}を検索`}" value="${esc(q.get('q') || '')}" />
         <button class="go" id="addbtn" style="flex:0 0 auto">＋ 追加</button></div>
       <div class="card" style="overflow-x:auto"><table><tr>${r.cols.map((c) => `<th>${c[0]}</th>`).join('')}<th></th></tr>
       ${shown.map((x, i) => `<tr>${r.cols.map((c) => `<td>${c[1](x)}</td>`).join('')}<td style="white-space:nowrap"><button class="fav" data-edit="${i}">編集</button> <button class="fav" data-del="${i}">削除</button></td></tr>`).join('')}</table>

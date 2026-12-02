@@ -1,6 +1,5 @@
 'use strict';
 
-const SEGMENT_SECONDS = 240;
 const TRANSFER_MIN = 5;
 const eqDefs = () => TT.eqList(D).map((e) => [e.key, e.icon, e.label]);
 
@@ -15,7 +14,6 @@ const pad = (n) => String(n).padStart(2, '0');
 let D;
 let by = {};
 let timer = null;
-const loadedAt = Date.now();
 
 /* 管理画面での編集内容は IndexedDB に保存する (このブラウザ内のみ) */
 const DB = {
@@ -102,8 +100,26 @@ function jstNow() {
     m: j.getMinutes(),
     s: j.getSeconds(),
     weekend: j.getDay() === 0 || j.getDay() === 6,
+    date: `${j.getFullYear()}-${pad(j.getMonth() + 1)}-${pad(j.getDate())}`,
   };
 }
+
+const findStation = (text) => {
+  const n = String(text || '').trim();
+  if (!n) return null;
+  return (
+    by.station[n] ||
+    D.stations.find((s) => s.name === n) ||
+    D.stations.find((s) => s.name.startsWith(n)) ||
+    D.stations.find((s) => s.name.includes(n)) ||
+    D.stations.find((s) => s.nameKana && s.nameKana.includes(n)) ||
+    null
+  );
+};
+const stationList = (id, stations) =>
+  `<datalist id="${id}">${stations.map((s) => `<option value="${esc(s.name)}">`).join('')}</datalist>`;
+const searchBox = (name, value, ph, extra = '') =>
+  `<input class="field" type="search" name="${name}" value="${esc(value)}" placeholder="${esc(ph)}" autocomplete="off" ${extra} />`;
 
 function options(items, sel) {
   return items
@@ -210,43 +226,57 @@ function positionsView(lineId) {
 function placeTrains(ctx) {
   curCtx = ctx;
   const { line, idx, segs } = ctx;
+  const n = line.stations.length;
   document.querySelectorAll('.tr').forEach((e) => e.remove());
-  const adv = (Date.now() - loadedAt) / 1000 / SEGMENT_SECONDS;
+  const now = jstNow();
+  const nowMin = now.h * 60 + now.m + now.s / 60;
   let shown = 0;
-  for (const p of D.positions.filter((p) => p.lineId === line.id)) {
-    const a = idx[p.from];
-    const b = idx[p.to];
+  for (const t of D.trains) {
+    if (t.lineId !== line.id || !TT.trainRunsOn(t, now.date)) continue;
+    const p = TT.trainPosition(t, nowMin);
+    if (!p) continue;
+    const a = idx[p.fromId];
+    const b = idx[p.toId];
     if (a === undefined || b === undefined) continue;
-    const down = b === (a + 1) % line.stations.length;
+    let down;
+    let delta;
+    if (line.isLoop) {
+      const f = (b - a + n) % n;
+      const k = (a - b + n) % n;
+      down = f <= k;
+      delta = down ? f : -k;
+    } else {
+      down = b > a;
+      delta = b - a;
+    }
     if (posFilter !== 'all' && (posFilter === 'down') !== down) continue;
-    const t = by.train[p.trainId];
-    let pos = down ? a + p.progress : Math.min(a, b) + (1 - p.progress);
-    pos = (((down ? pos + adv : pos - adv) % segs) + segs) % segs;
-    const seg = Math.floor(pos);
+    let pos = a + delta * p.progress;
+    pos = line.isLoop ? ((pos % n) + n) % n : Math.max(0, Math.min(segs, pos));
+    const seg = Math.min(Math.floor(pos), segs - 1);
     const frac = pos - seg;
     const cell = document.querySelector(
       `.seg[data-seg="${seg}"] .track:nth-child(${down ? 1 : 3})`,
     );
     if (!cell) continue;
-    const next = line.stations[(down ? seg + 1 : seg) % line.stations.length];
+    const ty = by.type[t.typeId];
     const el = document.createElement('button');
     el.className = `tr pulse ${down ? 'down' : 'up'}`;
     el.dataset.train = t.id;
-    el.dataset.next = by.station[next.stationId].name;
+    el.dataset.next = by.station[p.toId].name;
     el.dataset.dir = dirNames(line)[down ? 0 : 1];
-    el.style.setProperty('--tc', by.type[t.typeId].color);
-    el.style.top = `${(down ? frac : 1 - frac) * 100}%`;
-    el.innerHTML = `<i>${down ? '▼' : '▲'}</i><b>${esc(by.type[t.typeId].name)}</b> ${esc(t.destination.split(' ')[0])}`;
+    el.style.setProperty('--tc', ty.color);
+    el.style.top = `${frac * 100}%`;
+    el.innerHTML = `<i>${down ? '▼' : '▲'}</i><b>${esc(ty.name)}</b> ${esc(t.destination.split(' ')[0])}`;
     cell.appendChild(el);
     shown++;
   }
   const c = $('#pmcount');
-  if (c) c.textContent = `走行中 ${shown}本`;
+  if (c)
+    c.textContent = shown
+      ? `走行中 ${shown}本`
+      : '走行中 0本 (現在の時刻に走行する列車は登録されていません)';
   const tm = $('#pmtime');
-  if (tm) {
-    const n = jstNow();
-    tm.textContent = `${pad(n.h)}:${pad(n.m)} 更新`;
-  }
+  if (tm) tm.textContent = `${pad(now.h)}:${pad(now.m)}:${pad(now.s)} 現在`;
 }
 
 function openSheet(btn) {
@@ -332,54 +362,81 @@ function trainView(id) {
 }
 
 function timetableView(q) {
-  const lineId = q.get('line') || D.lines[0].id;
-  const line = by.line[lineId];
-  const stationId =
-    q.get('station') && line.stations.some((s) => s.stationId === q.get('station'))
-      ? q.get('station')
-      : (
-          line.stations.find((s) =>
-            D.timetables.some((t) => t[0] === s.stationId && t[1] === lineId),
-          ) || line.stations[0]
-        ).stationId;
-  const day = q.get('day') === '1' ? 1 : 0;
-  const rows = D.timetables.filter(
-    (t) => t[0] === stationId && t[1] === lineId && (t[3] === day || t[3] === 2),
-  );
-  const hours = {};
-  rows.sort((x, y) => x[5] - y[5]).forEach((t) => (hours[t[4]] ||= []).push(t));
-  const body = Object.keys(hours)
-    .map(
-      (h) =>
-        `<div class="tt-hour${Number(h) === jstNow().h && day === (jstNow().weekend ? 1 : 0) ? ' now' : ''}"><b>${pad(h)}</b><div>${hours[
-          h
-        ]
-          .map(
-            (t) =>
-              `<span><b style="color:${esc(by.type[t[2]].color)}">${pad(t[5])}</b> ${esc(t[6].split(' ')[0])}</span>`,
-          )
-          .join('')}</div></div>`,
-    )
-    .join('');
+  const now = jstNow();
+  const stText = q.get('station') || '';
+  const st = findStation(stText);
+  const lineId = by.line[q.get('line')] ? q.get('line') : '';
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(q.get('date') || '') ? q.get('date') : '';
+  const day = date
+    ? TT.dayTypeOf(date)
+    : q.get('day') === '1'
+      ? 1
+      : q.get('day') === '0'
+        ? 0
+        : now.weekend
+          ? 1
+          : 0;
+  const dayName = day ? '土休日' : '平日';
+  let body =
+    '<p class="muted">駅名を入力して検索してください。路線・曜日・乗車日でも絞り込めます。</p>';
+  if (stText && !st) body = `<p class="muted">駅「${esc(stText)}」が見つかりません。</p>`;
+  if (st) {
+    const rows = D.timetables.filter(
+      (t) =>
+        t[0] === st.id &&
+        (!lineId || t[1] === lineId) &&
+        (date ? TT.rowRunsOn(t, date) : (t[3] === day || t[3] === 2) && !t[8]),
+    );
+    const byLine = new Map();
+    rows.forEach((t) => (byLine.get(t[1]) || byLine.set(t[1], []).get(t[1])).push(t));
+    body =
+      [...byLine.entries()]
+        .map(([lid, list]) => {
+          const hours = {};
+          list
+            .sort((x, y) => x[4] * 60 + x[5] - (y[4] * 60 + y[5]))
+            .forEach((t) => (hours[t[4]] ||= []).push(t));
+          const grid = Object.keys(hours)
+            .map(
+              (h) =>
+                `<div class="tt-hour${Number(h) === now.h && (!date || date === now.date) ? ' now' : ''}"><b>${pad(h)}</b><div>${hours[
+                  h
+                ]
+                  .map(
+                    (t) =>
+                      `<span><b style="color:${esc(by.type[t[2]].color)}">${pad(t[5])}</b> ${esc(String(t[6]).split(' ')[0])}${t[8] ? ' <em class="muted">臨</em>' : ''}</span>`,
+                  )
+                  .join('')}</div></div>`,
+            )
+            .join('');
+          const l = by.line[lid];
+          return `<div class="card" style="border-left:8px solid ${esc(l.color)}"><b>${esc(l.name)}</b> <span class="muted">${esc(by.company[l.companyId]?.name || '')}</span>${grid}</div>`;
+        })
+        .join('') || '<div class="card"><p class="muted">条件に合う時刻表がありません</p></div>';
+    body = `<p class="muted">${esc(st.name)} / ${date ? `${esc(date)} (${dayName}ダイヤ)` : `${dayName}ダイヤ`}</p>${body}`;
+  }
   return page(
     '駅時刻表',
-    `<form class="row" data-nav="#/timetable">
-      <select class="field" name="line">${options(
+    `<form class="card formgrid" data-nav="#/timetable">
+      ${searchBox('station', st ? st.name : stText, '駅名', 'list="dl_tts" required')}
+      <select class="field" name="line" aria-label="路線"><option value="">すべての路線</option>${options(
         D.lines.map((l) => [l.id, l.name]),
         lineId,
       )}</select>
-      <select class="field" name="station">${options(
-        line.stations.map((s) => [s.stationId, by.station[s.stationId].name]),
-        stationId,
-      )}</select>
-      <select class="field" name="day">${options(
+      <select class="field" name="day" aria-label="曜日">${options(
         [
           ['0', '平日'],
           ['1', '土休日'],
         ],
         String(day),
-      )}</select></form>
-    <div class="card">${body || '<p class="muted">データがありません</p>'}</div>`,
+      )}</select>
+      <label class="muted">乗車日 (指定すると曜日より優先)<input class="field" type="date" name="date" value="${esc(date)}" /></label>
+      <button class="go">検索</button>
+      ${stationList(
+        'dl_tts',
+        D.stations.filter((s) => D.timetables.some((t) => t[0] === s.id)),
+      )}
+    </form>${body}`,
   );
 }
 
@@ -404,13 +461,16 @@ function boardSkin(company, line) {
 }
 
 function boardView(q) {
-  const stationId = q.get('station') || (stationByName('東京') || D.stations[0]).id;
+  const stText = q.get('station') || '';
+  const st = findStation(stText) || (stText ? null : stationByName('東京') || D.stations[0]);
   const now = jstNow();
-  const day = now.weekend ? 1 : 0;
   const cur = now.h * 60 + now.m;
-  const list = D.timetables
-    .filter((t) => t[0] === stationId && (t[3] === day || t[3] === 2) && t[4] * 60 + t[5] >= cur)
-    .sort((x, y) => x[4] * 60 + x[5] - (y[4] * 60 + y[5]));
+  const list = st
+    ? D.timetables
+        .filter((t) => t[0] === st.id && TT.rowRunsOn(t, now.date) && t[4] * 60 + t[5] >= cur)
+        .sort((x, y) => x[4] * 60 + x[5] - (y[4] * 60 + y[5]))
+    : [];
+  const day = TT.dayTypeOf(now.date);
   const groups = new Map();
   list.forEach((t) => {
     const line = by.line[t[1]];
@@ -434,14 +494,18 @@ function boardView(q) {
       return `<div class="led ${sk.font}" style="--bg:${sk.bg};--fg:${sk.fg};--hd:${esc(sk.head)}"><div class="hd"><b>${esc(co?.name || '')}</b><span>${pad(now.h)}:${pad(now.m)} 現在 / ${day ? '土休日' : '平日'}ダイヤ</span><span class="pfh">のりば</span></div>${body}</div>`;
     })
     .join('');
+  const empty = !st
+    ? `<p class="muted">駅「${esc(stText)}」が見つかりません。</p>`
+    : '<div class="led"><div class="hd"><b>本日の発車は終了しました</b></div></div>';
   return page(
     '駅発車標',
-    `<form class="row" data-nav="#/board"><select class="field" name="station">${options(
-      D.stations.filter((s) => D.timetables.some((t) => t[0] === s.id)).map((s) => [s.id, s.name]),
-      stationId,
-    )}</select></form>
-    <div style="margin:10px 0">${favBtn('station', stationId)}</div>
-    ${panels || '<div class="led"><div class="hd"><b>本日の発車は終了しました</b></div></div>'}`,
+    `<form class="row" data-nav="#/board">${searchBox('station', st ? st.name : stText, '駅名を入力して検索', 'list="dl_bst" required')}<button class="go">表示</button>
+      ${stationList(
+        'dl_bst',
+        D.stations.filter((s) => D.timetables.some((t) => t[0] === s.id)),
+      )}</form>
+    ${st ? `<div style="margin:10px 0">${favBtn('station', st.id)}</div>` : ''}
+    ${panels || empty}`,
   );
 }
 
@@ -471,11 +535,16 @@ function formationsView() {
   );
 }
 
-function equipmentView() {
-  const rows = D.trains
+function equipmentView(q) {
+  const kw = q.get('q') || '';
+  const list = [...D.trains]
+    .sort((a, b) => TT.numCmp(a.number, b.number))
+    .filter((t) => TT.trainMatches(D, t, kw));
+  const rows = list
+    .slice(0, 100)
     .map(
       (t) =>
-        `<div class="card"><b>${trainLink(t)}</b> ${esc(t.destination)}<div class="eq" style="margin-top:8px">${eqDefs()
+        `<div class="card"><b>${trainLink(t)}</b> ${esc(t.destination)}行 <span class="muted">${esc(by.line[t.lineId]?.name || '')} / ${esc(by.company[by.line[t.lineId]?.companyId]?.name || '')}</span><div class="eq" style="margin-top:8px">${eqDefs()
           .map(
             ([k, i, l]) =>
               `<div class="${t.equipment && t.equipment[k] ? '' : 'off'}">${i} ${l}</div>`,
@@ -483,17 +552,30 @@ function equipmentView() {
           .join('')}</div></div>`,
     )
     .join('');
-  return page('設備情報', rows);
+  return page(
+    '設備情報',
+    `<form class="row" data-nav="#/equipment">${searchBox('q', kw, '列車番号・行先・路線・鉄道会社・設備で検索')}<button class="go">検索</button></form>
+    <p class="muted">${list.length}件${list.length > 100 ? ' (先頭100件を表示。検索で絞り込めます)' : ''}</p>${rows || '<p class="muted">該当なし</p>'}`,
+  );
 }
 
-function seatsView() {
-  const rows = D.trains
+function seatsView(q) {
+  const kw = q.get('q') || '';
+  const list = [...D.trains]
+    .sort((a, b) => TT.numCmp(a.number, b.number))
+    .filter((t) => TT.trainMatches(D, t, kw));
+  const rows = list
+    .slice(0, 50)
     .map(
       (t) =>
         `<details class="card"><summary><b>${esc(t.name || t.number)}</b> ${esc(t.number)} ${esc(t.destination)}行 <span class="muted">${t.seats && t.seats.length ? t.seats.length + '両' : '席番表なし'}</span></summary>${seatView(t)}<p>${trainLink(t)}</p></details>`,
     )
     .join('');
-  return page('席番表', rows);
+  return page(
+    '席番表',
+    `<form class="row" data-nav="#/seats">${searchBox('q', kw, '列車番号・行先・路線・鉄道会社・設備で検索')}<button class="go">検索</button></form>
+    <p class="muted">${list.length}件${list.length > 50 ? ' (先頭50件を表示。検索で絞り込めます)' : ''}</p>${rows || '<p class="muted">該当なし</p>'}`,
+  );
 }
 
 function operationsView() {
@@ -506,11 +588,23 @@ function operationsView() {
   return page('運用表', rows);
 }
 
-function linesView() {
-  const rows = D.lines
+function linesView(q) {
+  const kw = (q.get('q') || '').trim();
+  const tokens = kw.toLowerCase().split(/\s+/).filter(Boolean);
+  const list = D.lines.filter((l) => {
+    const hay = [
+      l.name,
+      by.company[l.companyId]?.name,
+      ...l.stations.map((s) => by.station[s.stationId].name),
+    ]
+      .join('\n')
+      .toLowerCase();
+    return tokens.every((k) => hay.includes(k));
+  });
+  const rows = list
     .map(
       (l) =>
-        `<div class="card" style="border-left:8px solid ${esc(l.color)}"><b>${esc(l.name)}</b> <span class="muted">${esc(by.company[l.companyId]?.name || '')}${l.isLoop ? ' / 環状' : ''}</span><div class="muted">${l.stations.map((s) => esc(by.station[s.stationId].name)).join(' → ')}</div></div>`,
+        `<div class="card" style="border-left:8px solid ${esc(l.color)}"><b>${esc(l.name)}</b> <span class="muted">${esc(by.company[l.companyId]?.name || '')}${l.isLoop ? ' / 環状' : ''}</span><div class="muted">${l.stations.map((s) => esc(by.station[s.stationId].name)).join(' → ')}</div><a href="#/positions?line=${esc(l.id)}">走行位置を見る</a></div>`,
     )
     .join('');
   const cos = D.companies
@@ -519,7 +613,11 @@ function linesView() {
         `<span class="chip" style="background:${esc(c.color)};margin:2px">${esc(c.name)}</span>`,
     )
     .join('');
-  return page('路線一覧', rows + `<h2>対応鉄道会社</h2><div>${cos}</div>`);
+  return page(
+    '路線一覧',
+    `<form class="row" data-nav="#/lines">${searchBox('q', kw, '路線名・鉄道会社・駅名で検索')}<button class="go">検索</button></form>
+    <p class="muted">${list.length}路線</p>${rows || '<p class="muted">該当なし</p>'}<h2>対応鉄道会社</h2><div>${cos}</div>`,
+  );
 }
 
 function linksView() {
@@ -537,88 +635,107 @@ function linksView() {
 
 const hm = (m) => `${pad(Math.floor(m / 60) % 24)}:${pad(m % 60)}`;
 const stationByName = (n) => D.stations.find((s) => s.name === n.trim());
+const WEEK = ['日', '月', '火', '水', '木', '金', '土'];
 
 function routeView(q) {
   const now = jstNow();
   const from = q.get('from') || '';
   const to = q.get('to') || '';
-  const transfer = Number(q.get('tr')) || 5;
+  const via = [1, 2, 3].map((i) => q.get(`v${i}`) || '');
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(q.get('date') || '') ? q.get('date') : now.date;
+  const mode = q.get('mode') === 'arr' ? 'arr' : 'dep';
   const time = q.get('time') || `${pad(now.h)}:${pad(now.m)}`;
-  const names = [...new Set(D.stations.map((s) => s.name))];
+  const tr = ['short', 'long'].includes(q.get('tr')) ? q.get('tr') : 'std';
   let res = '';
   if (from || to) {
-    const a = stationByName(from);
-    const b = stationByName(to);
-    const suggest = (n) =>
-      names
-        .filter((x) => n && x.includes(n.trim()))
-        .slice(0, 5)
-        .join('、');
-    if (!a || !b) {
-      res = `<div class="card">${!a ? `出発駅「${esc(from)}」が見つかりません。${suggest(from) ? `候補: ${esc(suggest(from))}` : ''}<br>` : ''}${!b ? `到着駅「${esc(to)}」が見つかりません。${suggest(to) ? `候補: ${esc(suggest(to))}` : ''}` : ''}</div>`;
+    const a = findStation(from);
+    const b = findStation(to);
+    const vs = via.filter(Boolean).map((v) => [v, findStation(v)]);
+    const miss = [
+      ...(!a ? [['出発駅', from]] : []),
+      ...(!b ? [['到着駅', to]] : []),
+      ...vs.filter(([, s]) => !s).map(([v]) => ['経由駅', v]),
+    ];
+    if (miss.length) {
+      res = `<div class="card err">${miss.map(([k, v]) => `${k}「${esc(v)}」が見つかりません。`).join('<br>')}</div>`;
     } else if (a.id === b.id) {
       res = '<div class="card">出発駅と到着駅が同じです。</div>';
     } else {
-      const start = TT.toMin(TT.normTime(time)) ?? now.h * 60 + now.m;
-      const list = TT.routeSearch(D, a.id, b.id, { transfer });
-      res = list.length
-        ? list.map((r, i) => routeCard(r, start, transfer, i === 0)).join('')
-        : '<div class="card">経路が見つかりません。路線データ(管理画面)で駅が接続されているか確認してください。</div>';
+      const tmin = TT.toMin(TT.normTime(time)) ?? now.h * 60 + now.m;
+      const list = TT.routeSearch(D, a.id, b.id, { via: vs.map(([, s]) => s.id), mode: tr });
+      const cards = list
+        .map((r) => ({ r, s: TT.scheduleRoute(D, r, { date, mode, time: tmin }) }))
+        .filter((x) => x.s)
+        .sort((x, y) => x.s.arrive - y.s.arrive || x.r.transfers - y.r.transfers);
+      res = cards.length
+        ? `<p class="muted">${esc(date)} (${WEEK[new Date(`${date}T00:00:00Z`).getUTCDay()]}) ${TT.dayTypeOf(date) ? '土休日' : '平日'}ダイヤ / ${hm(tmin)}${mode === 'arr' ? ' までに到着' : ' 以降に出発'}</p>` +
+          cards.map((x, i) => routeCard(x.r, x.s, i === 0)).join('')
+        : '<div class="card">経路が見つかりません。路線データ(管理画面)で駅が接続されているか、時刻を確認してください。</div>';
     }
   }
-  const tOpts = options(
-    [3, 5, 8, 10].map((n) => [String(n), `${n}分`]),
-    String(transfer),
-  );
+  const field = (name, val, ph, req) =>
+    `<input class="field" name="${name}" list="stlist" placeholder="${ph}" value="${esc(val)}" autocomplete="off" ${req ? 'required' : ''} />`;
   return page(
     '乗換案内',
     `<form class="card" data-nav="#/route" id="routeform">
       <div class="row">
-        <input class="field" name="from" list="stlist" placeholder="出発駅" value="${esc(from)}" autocomplete="off" required />
+        ${field('from', from, '出発駅', 1)}
         <button type="button" class="icon" id="swap" aria-label="出発と到着を入れ替え">⇄</button>
-        <input class="field" name="to" list="stlist" placeholder="到着駅" value="${esc(to)}" autocomplete="off" required />
+        ${field('to', to, '到着駅', 1)}
       </div>
+      <details style="margin-top:8px"${via.some(Boolean) ? ' open' : ''}><summary class="muted">経由駅 (3つまで・任意)</summary>
+        <div class="row" style="margin-top:6px">${via.map((v, i) => field(`v${i + 1}`, v, `経由駅${i + 1}`)).join('')}</div></details>
       <div class="row" style="margin-top:8px">
-        <label class="muted">出発時刻<input class="field" type="time" name="time" value="${esc(time)}" /></label>
-        <label class="muted">乗換時間<select class="field" name="tr">${tOpts}</select></label>
+        <label class="muted">乗車日<input class="field" type="date" name="date" value="${esc(date)}" required /></label>
+        <label class="muted">時刻の指定<select class="field" name="mode">${options(
+          [
+            ['dep', '出発時刻'],
+            ['arr', '到着時刻'],
+          ],
+          mode,
+        )}</select></label>
+        <label class="muted">時刻<input class="field" type="time" name="time" value="${esc(time)}" required /></label>
+        <label class="muted">乗換時間<select class="field" name="tr">${options(
+          [
+            ['std', '標準 (駅ごと)'],
+            ['short', '短め'],
+            ['long', 'ゆとり'],
+          ],
+          tr,
+        )}</select></label>
         <button class="go">検索</button>
       </div>
-      <datalist id="stlist">${names.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
+      ${stationList('stlist', D.stations)}
     </form>${res}`,
   );
 }
 
-function routeCard(r, start, transfer, best) {
-  let t = start;
+function routeCard(r, s, best) {
   const rows = [];
-  r.legs.forEach((l, i) => {
+  s.legs.forEach((x, i) => {
+    const l = x.leg;
     const line = by.line[l.lineId];
     const co = by.company[line.companyId];
-    const dep = t;
-    t += l.minutes;
-    const names = l.stations.map((s) => by.station[s].name);
+    const names = l.stations.map((id) => by.station[id].name);
     const mid = names.slice(1, -1);
-    const tt = D.timetables.find(
-      (x) => x[0] === l.stations[0] && x[1] === l.lineId && x[4] * 60 + x[5] === dep % 1440,
-    );
     if (i > 0)
       rows.push(
-        `<div class="rt-walk"><span></span><div class="muted">🚶 ${esc(names[0])}で乗換 (${transfer}分)</div></div>`,
+        `<div class="rt-walk"><span></span><div class="muted">🚶 ${esc(names[0])}で乗換 (標準${s.legs[i - 1].leg.transferAfter || 0}分${x.wait > 0 ? `・待ち${x.wait}分` : ''})</div></div>`,
       );
     rows.push(`<div class="rt-leg" style="--lc:${esc(line.color)}">
-      <div class="rt-time"><b>${hm(dep)}</b><small>発</small><div class="gap"></div><b>${hm(t)}</b><small>着</small></div>
+      <div class="rt-time"><b>${hm(x.dep)}</b><small>発</small><div class="gap"></div><b>${hm(x.arr)}</b><small>着</small></div>
       <div class="rt-body">
-        <div class="rt-st">${esc(names[0])}${tt && tt[7] ? `<em>${esc(tt[7])}番線</em>` : ''}</div>
-        <div class="rt-line">${chip(line.name, line.color)} <span class="muted">${esc(co?.name || '')} / ${esc(l.direction)} / ${l.minutes}分・${names.length - 1}駅</span></div>
+        <div class="rt-st">${esc(names[0])}${x.platform ? `<em>${esc(x.platform)}番線</em>` : ''}</div>
+        <div class="rt-line">${chip(line.name, line.color)} <span class="muted">${esc(co?.name || '')} / ${esc(l.direction)} / ${l.minutes}分・${names.length - 1}駅</span>${x.timetabled ? '' : ' <span class="muted">(時刻表なし・目安)</span>'}</div>
         ${mid.length ? `<details><summary class="muted">途中の駅 (${mid.length})</summary><div class="muted">${mid.map(esc).join(' → ')}</div></details>` : ''}
         <div class="rt-st">${esc(names[names.length - 1])}</div>
       </div></div>`);
-    if (i < r.legs.length - 1) t += transfer;
   });
+  const total = s.arrive - s.depart;
   return `<div class="card rt">
     <div class="rt-head"><span class="chip" style="background:${best ? '#2563eb' : '#64748b'}">${esc(r.label)}</span>
-    <b class="rt-big">${hm(start)} <i>→</i> ${hm(start + r.minutes)}</b></div>
-    <div class="rt-sum"><span>所要 <b>${r.minutes}</b>分</span><span>乗換 <b>${r.transfers}</b>回</span><span><b>${r.stationCount}</b>駅</span>${start + r.minutes >= 1440 ? '<span>翌日着</span>' : ''}</div>
+    <b class="rt-big">${hm(s.depart)} <i>→</i> ${hm(s.arrive)}</b></div>
+    <div class="rt-sum"><span>所要 <b>${total}</b>分</span><span>乗換 <b>${r.transfers}</b>回</span><span><b>${r.stationCount}</b>駅</span>${s.arrive >= 1440 ? '<span>翌日着</span>' : ''}</div>
     ${rows.join('')}</div>`;
 }
 
@@ -683,16 +800,16 @@ function render() {
       app.innerHTML = formationsView();
       break;
     case 'seats':
-      app.innerHTML = seatsView();
+      app.innerHTML = seatsView(q);
       break;
     case 'equipment':
-      app.innerHTML = equipmentView();
+      app.innerHTML = equipmentView(q);
       break;
     case 'operations':
       app.innerHTML = operationsView();
       break;
     case 'lines':
-      app.innerHTML = linesView();
+      app.innerHTML = linesView(q);
       break;
     case 'route':
       app.innerHTML = routeView(q);
@@ -742,7 +859,6 @@ function render() {
     s.addEventListener('change', () => {
       const f = s.form;
       const params = new URLSearchParams(new FormData(f));
-      if (s.name === 'line') params.delete('station');
       location.hash = `${f.dataset.nav}?${params}`;
     }),
   );

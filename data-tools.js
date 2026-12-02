@@ -292,7 +292,7 @@
 
   function normalize(D) {
     rebuildOperations(D);
-    fixPositions(D);
+    D.positions = [];
     D.generatedAt = new Date().toISOString();
     return D;
   }
@@ -373,11 +373,12 @@
           s.stationId,
           t.lineId,
           t.typeId,
-          2,
+          t.temporary ? 2 : (t.days ?? 2),
           Math.floor(m / 60) % 24,
           m % 60,
           t.destination || '',
           s.platform || '',
+          ...(t.temporary ? [t.runDates || []] : []),
         ]);
         count++;
       }
@@ -940,7 +941,7 @@
   }
 
   /* opts: {transfer: 乗換時間(分), avoidLines:Set} */
-  function dijkstra(G, from, to, transfer, avoid) {
+  function dijkstra(G, from, to, tf, avoid) {
     const dist = new Map();
     const prev = new Map();
     const pq = [];
@@ -960,7 +961,7 @@
       const edges = [...(G.adj.get(u) || [])];
       for (const k of G.byStation.get(u.split('|')[0]) || [])
         if (k !== u && !avoid.has(k.split('|')[1]))
-          edges.push({ node: k, w: transfer, line: null });
+          edges.push({ node: k, w: tf(u.split('|')[0]), line: null });
       for (const e of edges) {
         if (e.line && avoid.has(e.line)) continue;
         const nd = d + e.w;
@@ -986,7 +987,7 @@
   }
 
   /* 経路を区間(leg) に変換: 各区間は 路線・方向・通過駅列 */
-  function toLegs(D, path, transfer) {
+  function toLegs(D, path, tf) {
     const legs = [];
     let cur = null;
     path.nodes.forEach((k, i) => {
@@ -995,7 +996,7 @@
       if (!e) return;
       if (e.line === null) {
         cur = null;
-        legs.length && (legs[legs.length - 1].transferAfter = transfer);
+        legs.length && (legs[legs.length - 1].transferAfter = tf(sid));
         return;
       }
       if (!cur) {
@@ -1022,43 +1023,239 @@
     return legs;
   }
 
-  /* 候補を複数返す: 所要時間が最短 / 乗換が少ない / 指定路線を避けた代替 */
+  /* 乗換時間: 駅ごとの標準 (D.stations[].transferMin) に、短め/ゆとりの補正を加える */
+  function makeTransfer(D, mode) {
+    const count = new Map();
+    D.lines.forEach((l) =>
+      l.stations.forEach((x) => count.set(x.stationId, (count.get(x.stationId) || 0) + 1)),
+    );
+    const st = new Map(D.stations.map((x) => [x.id, x]));
+    return (id) => {
+      const s = st.get(id);
+      const n = count.get(id) || 1;
+      const base = s && s.transferMin > 0 ? s.transferMin : n >= 3 ? 6 : n === 2 ? 4 : 3;
+      return mode === 'short' ? Math.max(1, base - 2) : mode === 'long' ? base + 3 : base;
+    };
+  }
+
+  const makeResult = (label, legs) => {
+    const transfers = Math.max(legs.length - 1, 0);
+    return {
+      label,
+      legs,
+      transfers,
+      minutes:
+        legs.reduce((a, l) => a + l.minutes, 0) +
+        legs.slice(0, -1).reduce((a, l) => a + (l.transferAfter || 0), 0),
+      stationCount: legs.reduce((a, l) => a + l.stations.length - 1, 0),
+    };
+  };
+
+  /* 候補を複数返す。opts: {via:[駅ID...](最大3), mode:'short'|'std'|'long'} */
   function routeSearch(D, fromId, toId, opts) {
     opts = opts || {};
     const G = buildGraph(D);
-    const transfer = opts.transfer ?? 5;
+    const tf = makeTransfer(D, opts.mode);
+    const points = [fromId, ...(opts.via || []).filter(Boolean), toId];
+    if (points.length > 2) {
+      const legs = [];
+      for (let i = 0; i < points.length - 1; i++) {
+        if (points[i] === points[i + 1]) continue;
+        const p = dijkstra(G, points[i], points[i + 1], tf, new Set());
+        if (!p) return [];
+        const part = toLegs(D, p, tf);
+        const prev = legs[legs.length - 1];
+        const first = part[0];
+        if (prev && first && prev.lineId === first.lineId && prev.forward === first.forward) {
+          prev.stations.push(...first.stations.slice(1));
+          prev.minutes += first.minutes;
+          prev.transferAfter = first.transferAfter;
+          legs.push(...part.slice(1));
+        } else {
+          if (prev && first) prev.transferAfter = tf(first.stations[0]);
+          legs.push(...part);
+        }
+      }
+      return legs.length ? [makeResult('経由指定', legs)] : [];
+    }
     const out = [];
     const seen = new Set();
-    const attempt = (label, tr, avoid) => {
-      const p = dijkstra(G, fromId, toId, tr, avoid);
+    const attempt = (label, cost, avoid) => {
+      const p = dijkstra(G, fromId, toId, cost, avoid);
       if (!p) return null;
-      const legs = toLegs(D, p, transfer);
+      const legs = toLegs(D, p, tf);
       const sig = legs
         .map((l) => `${l.lineId}:${l.stations[0]}-${l.stations[l.stations.length - 1]}`)
         .join('>');
       if (seen.has(sig)) return null;
       seen.add(sig);
-      const rideMinutes = legs.reduce((a, l) => a + l.minutes, 0);
-      const transfers = Math.max(legs.length - 1, 0);
-      const r = {
-        label,
-        legs,
-        transfers,
-        minutes: rideMinutes + transfers * transfer,
-        stationCount: legs.reduce((a, l) => a + l.stations.length - 1, 0),
-      };
+      const r = makeResult(label, legs);
       out.push(r);
       return r;
     };
-    const fast = attempt('最短時間', transfer, new Set());
-    attempt('乗換が少ない', 40, new Set());
-    if (fast && fast.legs.length > 1) {
-      // 最短経路の最初の路線を避けた代替案
-      attempt('別ルート', transfer, new Set([fast.legs[0].lineId]));
-    } else if (fast && fast.legs.length === 1) {
-      attempt('別ルート', transfer, new Set([fast.legs[0].lineId]));
-    }
+    const fast = attempt('最短時間', tf, new Set());
+    attempt('乗換が少ない', () => 40, new Set());
+    if (fast) attempt('別ルート', tf, new Set([fast.legs[0].lineId]));
     return out.sort((a, b) => a.minutes - b.minutes || a.transfers - b.transfers);
+  }
+
+  /* ---------- 運行日・列車の位置 ---------- */
+  const DAY_LABEL = { 0: '平日', 1: '土休日', 2: '毎日' };
+  function dayTypeOf(dateStr) {
+    const [y, m, d] = String(dateStr).split('-').map(Number);
+    const w = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+    return w === 0 || w === 6 ? 1 : 0;
+  }
+  function parseDates(text) {
+    const out = [];
+    const bad = [];
+    String(text || '')
+      .split(/[\s,、]+/)
+      .filter(Boolean)
+      .forEach((x) => {
+        const m = x.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+        const iso = m && `${m[1]}-${pad(+m[2])}-${pad(+m[3])}`;
+        if (iso && !isNaN(new Date(iso + 'T00:00:00Z'))) out.push(iso);
+        else bad.push(x);
+      });
+    return { dates: [...new Set(out)].sort(), bad };
+  }
+  const trainRunsOn = (t, dateStr) =>
+    t.temporary
+      ? (t.runDates || []).includes(dateStr)
+      : (t.days ?? 2) === 2 || (t.days ?? 2) === dayTypeOf(dateStr);
+  const rowRunsOn = (row, dateStr) =>
+    (row[3] === 2 || row[3] === dayTypeOf(dateStr)) && (!row[8] || row[8].includes(dateStr));
+
+  const schCache = new WeakMap();
+  function trainSchedule(t) {
+    if (schCache.has(t)) return schCache.get(t);
+    const pts = [];
+    let last = -1;
+    for (const s of t.stops || []) {
+      const arr = toMin(s.arrival);
+      const dep = toMin(s.departure);
+      let a = arr ?? dep;
+      if (a === null) continue;
+      while (a < last) a += 1440;
+      let d = dep ?? a;
+      while (d < a) d += 1440;
+      pts.push({ id: s.stationId, a, d });
+      last = d;
+    }
+    schCache.set(t, pts);
+    return pts;
+  }
+  /* 現在時刻 (分・小数可) の列車位置。走行していなければ null */
+  function trainPosition(t, now) {
+    const p = trainSchedule(t);
+    if (p.length < 2) return null;
+    for (const base of [now, now + 1440]) {
+      if (base < p[0].a || base > p[p.length - 1].d) continue;
+      for (let i = 0; i < p.length; i++) {
+        if (base >= p[i].a && base <= p[i].d) {
+          return i === p.length - 1
+            ? { fromId: p[i - 1].id, toId: p[i].id, progress: 1 }
+            : { fromId: p[i].id, toId: p[i + 1].id, progress: 0 };
+        }
+        if (i < p.length - 1 && base > p[i].d && base < p[i + 1].a)
+          return {
+            fromId: p[i].id,
+            toId: p[i + 1].id,
+            progress: (base - p[i].d) / (p[i + 1].a - p[i].d),
+          };
+      }
+    }
+    return null;
+  }
+
+  /* 列車の並び (数字は数値順) と検索 */
+  const numCmp = (a, b) => String(a).localeCompare(String(b), 'ja', { numeric: true });
+  function trainMatches(D, t, kw) {
+    const tokens = String(kw || '')
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (!tokens.length) return true;
+    const line = D.lines.find((l) => l.id === t.lineId);
+    const co = line && D.companies.find((c) => c.id === line.companyId);
+    const type = D.types.find((x) => x.id === t.typeId);
+    const eq = eqList(D)
+      .filter((e) => t.equipment && t.equipment[e.key])
+      .map((e) => e.label);
+    const hay = [
+      t.number,
+      t.name,
+      t.destination,
+      line && line.name,
+      co && co.name,
+      type && type.name,
+      t.formation,
+      ...eq,
+    ]
+      .filter(Boolean)
+      .join('\n')
+      .toLowerCase();
+    return tokens.every((k) => hay.includes(k));
+  }
+
+  /* 経路に実際の時刻表を当てはめる (date: YYYY-MM-DD / mode: 'dep'|'arr' / time: 分) */
+  function scheduleRoute(D, route, o) {
+    const idx = new Map();
+    for (const r of D.timetables) {
+      if (!rowRunsOn(r, o.date)) continue;
+      const k = `${r[0]}|${r[1]}`;
+      (idx.get(k) || idx.set(k, []).get(k)).push({ m: r[4] * 60 + r[5], r });
+    }
+    idx.forEach((v) => v.sort((a, b) => a.m - b.m));
+    const lineInfo = new Map();
+    const info = (id) => {
+      if (!lineInfo.has(id)) {
+        const l = D.lines.find((x) => x.id === id);
+        lineInfo.set(id, {
+          l,
+          ids: l.stations.map((x) => x.stationId),
+          names: l.stations.map((x) => (D.stations.find((s) => s.id === x.stationId) || {}).name),
+        });
+      }
+      return lineInfo.get(id);
+    };
+    const dirOk = (r, leg) => {
+      const { l, ids, names } = info(leg.lineId);
+      const dest = String(r[6] || '');
+      if (l.isLoop)
+        return !/外回り|内回り/.test(dest) || dest.includes(leg.forward ? '外回り' : '内回り');
+      const di = names.indexOf(dest.split(' ')[0]);
+      if (di < 0) return true;
+      const b = ids.indexOf(leg.stations[leg.stations.length - 1]);
+      return leg.forward ? di >= b : di <= b;
+    };
+    const simulate = (start) => {
+      let t = start;
+      const legs = [];
+      for (const leg of route.legs) {
+        const rows = idx.get(`${leg.stations[0]}|${leg.lineId}`) || [];
+        const hit = rows.find((x) => x.m >= t && dirOk(x.r, leg));
+        const dep = hit ? hit.m : t;
+        const arr = dep + leg.minutes;
+        legs.push({
+          leg,
+          dep,
+          arr,
+          wait: dep - t,
+          platform: hit ? hit.r[7] || '' : '',
+          timetabled: !!hit,
+        });
+        t = arr + (leg.transferAfter || 0);
+      }
+      return { legs, depart: legs[0].dep, arrive: legs[legs.length - 1].arr };
+    };
+    if (o.mode !== 'arr') return simulate(o.time);
+    for (let s = o.time; s >= o.time - 720; s--) {
+      const r = simulate(s);
+      if (r.arrive <= o.time) return r;
+    }
+    return null;
   }
 
   return {
@@ -1094,5 +1291,16 @@
     exportWorkbook,
     templateWorkbook,
     routeSearch,
+    makeTransfer,
+    scheduleRoute,
+    DAY_LABEL,
+    dayTypeOf,
+    parseDates,
+    trainRunsOn,
+    rowRunsOn,
+    trainSchedule,
+    trainPosition,
+    numCmp,
+    trainMatches,
   };
 });
